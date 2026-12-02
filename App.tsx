@@ -12,7 +12,7 @@ import {
   Gamepad2, Palette, Play, Pause, Download, FileText, Smile, Film, Plus, Volume2, VolumeX, RefreshCw, PlayCircle, Sparkles, Copy, CheckCheck, Maximize, Minimize, Menu, ChevronsLeft, ChevronsRight, Bell, BellOff, LayoutGrid, Pencil, Music, Flag, MoreHorizontal, Bookmark as BookmarkIcon, ChevronDown, Repeat, PictureInPicture2, BarChart3, HelpCircle, Clock, AtSign, Type as TypeIcon, Wand2,
   AlertTriangle, Info, AlarmClock, Library, ThumbsUp, Pin,
   Phone as CallIcon, PhoneOff as HangUpIcon, MicOff,
-  VideoOff, Ban as BlockIcon, Lock as LockIcon, SwitchCamera, ScreenShare, Minimize2, Maximize2,
+  VideoOff, Lock as LockIcon, SwitchCamera, ScreenShare, Minimize2, Maximize2,
 } from 'lucide-react';
 import { supabase, isConfigured } from './supabase';
 import { bumpInterests, bumpAffinity, saveHobbies, rankItems, rankChannels, type RankEnv } from './interests'; // what shows first = interests.ts
@@ -497,9 +497,10 @@ async function setBlocked(me: string, id: string, on: boolean) {
   if (on) kanBlocks.mine.add(id); else kanBlocks.mine.delete(id);
   kanBlocksEmit();
   const { error } = on
-    ? await supabase.from('blocks').insert({ blocker_id: me, blocked_id: id })
+    ? await supabase.from('blocks').upsert({ blocker_id: me, blocked_id: id }, { onConflict: 'blocker_id,blocked_id', ignoreDuplicates: true })
     : await supabase.from('blocks').delete().eq('blocker_id', me).eq('blocked_id', id);
-  if (error) { console.error(error); kanBlocks.mine = prev; kanBlocksEmit(); window.alert('تعذّر تنفيذ الحظر. تأكد من تشغيل ملف SQL الخاص بالخصوصية.'); }
+  if (error) { console.error(error); kanBlocks.mine = prev; kanBlocksEmit(); window.alert('تعذّر تنفيذ الحظر. تأكد من تشغيل ملف SQL الخاص بالخصوصية.'); return; }
+  void loadBlocks(me); // re-sync with the server
 }
 // Posts from blocked people (either way) and from private accounts I do not follow stay out of the feeds.
 function makePostFilter(me: User, users: User[]) {
@@ -1011,16 +1012,34 @@ function rememberSession(session: { user: { id: string }; access_token: string; 
   writeAccounts(list);
 }
 function forgetAccount(id: string) { writeAccounts(readAccounts().filter(a => a.id !== id)); }
+// Full-screen KIX drawing shown while the app switches account (plain DOM so it works from anywhere).
+function showKixSwitch(): () => void {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#030712;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .25s';
+  el.innerHTML = '<style>@keyframes kixsw{to{stroke-dashoffset:0}}.kixsw path{stroke-dasharray:1;stroke-dashoffset:1;animation:kixsw .8s ease-in-out forwards}</style>'
+    + '<svg dir="ltr" class="kixsw" viewBox="-8 -8 244 116" style="width:18rem;max-width:80vw;overflow:visible" fill="none" stroke="#a78bfa" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path pathLength="1" d="M20 10 V90 M64 10 L22 52 L66 90"/><path pathLength="1" style="animation-delay:.35s" stroke="#8b5cf6" d="M96 10 H124 M96 90 H124 M110 10 V90"/><path pathLength="1" style="animation-delay:.7s" stroke="#22d3ee" d="M150 10 L212 90 M212 10 L150 90"/></svg>';
+  document.body.appendChild(el);
+  requestAnimationFrame(() => { el.style.opacity = '1'; });
+  return () => el.remove();
+}
 async function switchToAccount(id: string): Promise<boolean> {
   const acc = readAccounts().find(a => a.id === id);
   if (!acc) return false;
+  const hide = showKixSwitch();
+  const t0 = Date.now();
   try {
+    // keep the tokens of the account we are leaving fresh, so we can come back to it
+    const cur = (await supabase.auth.getSession()).data.session;
+    if (cur && cur.user.id !== id) rememberSession(cur);
     await detachPush(); // this browser stops getting the old account's notifications; the new one re-attaches itself
-    const { error } = await supabase.auth.setSession({ access_token: acc.at, refresh_token: acc.rt });
-    if (error) { forgetAccount(id); return false; }
+    const { data, error } = await supabase.auth.setSession({ access_token: acc.at, refresh_token: acc.rt });
+    if (error || !data.session || data.session.user.id !== id) { forgetAccount(id); hide(); return false; }
+    rememberSession(data.session); // refresh tokens rotate: store the new ones BEFORE the reload
+    await new Promise(r => setTimeout(r, Math.max(0, 1700 - (Date.now() - t0))));
     window.location.reload(); // clean start for the new account (no stale feed/chats)
     return true;
-  } catch { return false; }
+  } catch { hide(); return false; }
 }
 // Leaves the current account signed-in on the list (tokens kept, NOT revoked) and opens the sign-in / sign-up screen.
 async function addAnotherAccount() {
@@ -1375,8 +1394,8 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
 // Files above B2_MIN_MB go straight from the browser to Backblaze B2 (signed by the b2-sign edge function),
 // in parallel 32 MB parts for big files. Their storage path starts with "b2/". Smaller files stay on Supabase Storage.
 const B2_MIN_MB = 4;
-const B2_PART_MB = 6;
-const B2_PARALLEL = 16;
+const B2_PART_MB = 8;
+const B2_PARALLEL = 4; // 16 parallel parts choked phone uplinks (stalls, timeouts, the whole connection crawling)
 
 // Background publishing: uploads keep running while you move around; the progress shows inside the publish box.
 type PubExtra = { type: 'image' | 'video' | 'file'; url: string; name: string; size: number; start?: number; end?: number; vv?: number; mv?: number; ly?: StoryLy };
@@ -1480,6 +1499,8 @@ function putBlob(url: string, blob: Blob, headers: Record<string, string>, onByt
     const xhr = new XMLHttpRequest();
     if (signal) { if (signal.aborted) { reject(new Error('upload aborted')); return; } signal.addEventListener('abort', () => xhr.abort(), { once: true }); }
     xhr.open('PUT', url);
+    xhr.timeout = 180000; // a stalled connection fails (and is retried) instead of hanging forever
+    xhr.ontimeout = () => reject(new Error('network error'));
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = e => { if (e.lengthComputable) onBytes(e.loaded); };
     xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.getResponseHeader('ETag') ?? '') : reject(new Error(`b2 upload ${xhr.status}: ${xhr.responseText.slice(0, 120)}`)));
@@ -1535,6 +1556,7 @@ async function uploadToB2(
         if (signal?.aborted) throw new Error('upload aborted');
       };
       await Promise.all(Array.from({ length: Math.min(B2_PARALLEL, count) }, () => worker()));
+      etags.sort((a, b) => a.n - b.n); // parts finish out of order; the server needs them in ascending order
       await b2Call({ action: 'mp_complete', bucket, path, uploadId, parts: etags });
     }
     onProgress?.(100);
@@ -1661,7 +1683,7 @@ function pauseAllPostAudio(except?: HTMLAudioElement | null) { postAudios.forEac
 let musicScrollUntil = 0;
 // One sound at a time: of everything with music that is on screen, only the one showing the biggest part plays.
 const musicVis = new Map<object, { ratio: number; on: boolean; apply: (on: boolean) => void }>();
-// How much of a card counts as "on screen" (like Instagram / TikTok): its visible part measured against the SMALLER of the card and the screen,
+// How much of a card counts as "on screen" (like Instagram): its visible part measured against the SMALLER of the card and the screen,
 // blended with its share of the screen. A tall card that fills the screen therefore scores as high as a short card that is fully visible.
 const MUSIC_THRESHOLDS = Array.from({ length: 41 }, (_, i) => i / 40);
 function musicScore(en: IntersectionObserverEntry): number {
@@ -1985,7 +2007,114 @@ function aiErrorMessage(code: string): string {
   }
 }
 
-function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply }: {
+// Samples a few evenly spaced frames from a video on the device (nothing is uploaded), so KIX can look at it.
+async function videoFrames(src: string, n = 4): Promise<string[]> {
+  return new Promise(resolve => {
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous';
+    const out: string[] = [];
+    let done = false;
+    const timer = window.setTimeout(() => finish(), 25000);
+    const finish = () => { if (done) return; done = true; window.clearTimeout(timer); v.removeAttribute('src'); v.load(); resolve(out); };
+    v.onerror = () => finish();
+    v.onloadedmetadata = async () => {
+      const d = v.duration;
+      if (!isFinite(d) || d <= 0) { finish(); return; }
+      const vw = v.videoWidth || 640, vh = v.videoHeight || 360;
+      const c = document.createElement('canvas');
+      c.width = Math.min(640, vw); c.height = Math.round(c.width * (vh / vw));
+      const ctx = c.getContext('2d');
+      if (!ctx) { finish(); return; }
+      for (let i = 0; i < n; i++) {
+        const t = Math.min(Math.max(0, d - 0.1), Math.max(0.1, (d * (i + 0.5)) / n));
+        try {
+          await new Promise<void>((res, rej) => { v.onseeked = () => res(); v.onerror = () => rej(new Error('seek')); v.currentTime = t; });
+          ctx.drawImage(v, 0, 0, c.width, c.height);
+          out.push(c.toDataURL('image/jpeg', 0.7));
+        } catch { break; }
+      }
+      finish();
+    };
+    v.src = src;
+  });
+}
+
+// Exact numbers about a chat, computed on the device, so KIX never has to guess them.
+function chatStatsText(messages: Message[], me: User, other: User, nameOf?: (id: string) => string): string {
+  if (messages.length === 0) return '';
+  const nm = (id: string) => (nameOf ? nameOf(id) : id === me.id ? me.displayName : other.displayName);
+  const by: Record<string, number> = {};
+  const hours = new Array<number>(24).fill(0);
+  const days: Record<string, number> = {};
+  const words: Record<string, number> = {};
+  let photos = 0, videos = 0, voice = 0, files = 0, replies = 0, links = 0, reacts = 0, chars = 0, texts = 0, first = Infinity, last = 0;
+  for (const m of messages) {
+    by[m.senderId] = (by[m.senderId] ?? 0) + 1;
+    const d = new Date(m.timestamp);
+    hours[d.getHours()]++;
+    const dk = d.toLocaleDateString('en-CA');
+    days[dk] = (days[dk] ?? 0) + 1;
+    if (m.timestamp < first) first = m.timestamp;
+    if (m.timestamp > last) last = m.timestamp;
+    const t = m.media?.type;
+    if (t === 'image') photos++; else if (t === 'video') videos++; else if (t === 'voice') voice++; else if (t === 'file') files++;
+    if (m.replyToId) replies++;
+    if (m.reactions?.length) reacts += m.reactions.length;
+    if (m.text && !m.text.startsWith('⟦')) {
+      texts++; chars += m.text.length;
+      if (/https?:\/\//.test(m.text)) links++;
+      for (const w of m.text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) if (w.length > 2 && !/^\d+$/.test(w) && w !== 'https' && w !== 'http') words[w] = (words[w] ?? 0) + 1;
+    }
+  }
+  const total = messages.length;
+  const dayKeys = Object.keys(days).sort((a, b) => days[b] - days[a]);
+  const topHour = hours.indexOf(Math.max(...hours));
+  const per = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([id, n]) => `${nm(id)}: ${n} (${Math.round((n / total) * 100)}%)`).join(' | ');
+  const topWords = Object.entries(words).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([w, n]) => `${w}×${n}`).join('، ');
+  const fmt = (t: number) => new Date(t).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' });
+  return [
+    `إجمالي الرسائل المحمّلة: ${total} (نصية ${texts}، صور ${photos}، فيديو ${videos}، صوتيات ${voice}، ملفات ${files})`,
+    `حسب الشخص: ${per}`,
+    `من ${fmt(first)} إلى ${fmt(last)} · أيام نشطة: ${dayKeys.length} · متوسط ${(total / Math.max(1, dayKeys.length)).toFixed(1)} رسالة لكل يوم نشط`,
+    `أنشط ساعة: ${topHour}:00 (${hours[topHour]} رسالة) · أنشط يوم: ${dayKeys[0]} (${days[dayKeys[0]]} رسالة)`,
+    `ردود: ${replies} · روابط: ${links} · تفاعلات إيموجي: ${reacts} · متوسط طول الرسالة النصية: ${texts ? Math.round(chars / texts) : 0} حرف`,
+    topWords ? `أكثر الكلمات تكرارًا: ${topWords}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+// The KIX mark, and its "thinking" state (a person thinking, not a spinner).
+function KixMark({ size = 32 }: { size?: number }) {
+  return <span className="shrink-0 rounded-xl bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-violet-900/40" style={{ width: size, height: size }}><Sparkles size={Math.round(size * 0.5)} className="text-white" /></span>;
+}
+const KIX_THINK = ['بفكّر في الموضوع...', 'ثانية كده...', 'بقلّب الفكرة في دماغي...', 'بربط المعلومات ببعض...', 'قربت أطلّعلك إجابة تظبط...'];
+function KixThinking() {
+  const [i, setI] = useState(0);
+  useEffect(() => { const id = window.setInterval(() => setI(x => (x + 1) % KIX_THINK.length), 2200); return () => window.clearInterval(id); }, []);
+  return (
+    <div className="flex items-center gap-3" style={{ animation: 'kixrise .3s ease both' }}>
+      <span className="relative w-8 h-8 shrink-0">
+        <span className="absolute inset-0 rounded-xl bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 opacity-40 animate-ping" />
+        <span className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-violet-900/40"><Sparkles size={16} className="text-white" style={{ animation: 'kixspin 2.4s linear infinite' }} /></span>
+      </span>
+      <span className="text-sm text-gray-400">{KIX_THINK[i]}</span>
+    </div>
+  );
+}
+
+type AITurn = { role: 'user' | 'ai'; text: string; imgs?: number; sources?: AISource[] };
+type AISess = { id: string; title: string; ts: number; turns: AITurn[] };
+const KIX_PERSONA = 'You are KIX, the person living inside the KIX platform (created by Khaled Sharaf). You are NOT a stereotypical AI assistant: you are a brilliant, warm, quick-witted human-like mind, like a genius friend who knows almost everything. You know you are an AI and you never lie about it if someone asks, but you do not keep announcing it: never say "as an AI" or "I am just a language model", no stiff corporate phrasing, no canned openers like "Sure!" or "Of course!". Talk like a real person texting a close friend, in the same language and dialect as the user (Egyptian Arabic when they write Arabic): natural, direct, with humour, feelings and opinions when it fits, short for simple things and deeper for hard ones. Use lists or bold only when they truly help; most answers are plain conversation. Ask one short follow-up question only when it really helps. When images are attached, inspect them carefully (objects, visible text, people, colors, place, numbers) and answer exactly what was asked. Be exact with numbers, dates and facts. Use live web search for anything that can change (news, prices, scores, dates) and never guess; say so if you are not sure.';
+const KIX_RULES = `
+HOW TO ANSWER: lead with the direct answer in the first sentence, then add only the useful analysis, no preamble. Simple questions get 1-3 sentences. Be fast and sharp.
+SEARCH: for anything factual that can change or that you are not sure of (sports stats and results, prices, news, who/what/where about real people, places, products, events) search the web first and answer from what you found, with the number, the date and the source name. If sources disagree, or the figure depends on the competition or season, say so briefly. Never give statistics from memory.
+IMAGES: look carefully, then read every clue: visible text (shirt names and numbers, captions, signs, logos, badges, plates, screens), landmarks, architecture, scenery, objects. Search the web for those clues to pin down what and where it is. For a place or object give the best answer with your confidence; if several are plausible say "احتمال كذا أو كذا" and list them by likelihood; if you cannot tell, say so plainly.
+PEOPLE IN PHOTOS: you never identify a real person from their face or body. If the image itself names them (printed name, caption, name tag) or the user tells you who it is, use that and continue from it. Otherwise describe what you see (clothes, club kit and number, setting) and say honestly that you cannot tell who it is from the face; if the kit, number or caption points to someone, mention it only as a possibility ("اللبس ده بتاع نادي كذا ورقم كذا، فاحتمال يكون ...، بس مقدرش أأكد من الوش").
+UNKNOWN: if something truly cannot be known or is not on the web (a private person, a private place, someone's friend), just say you don't know, like a person would ("معرفش يا <user name>"), and add what you can see or what would help. Never invent.
+VIDEOS: you get several frames sampled in order from one video, plus its caption/title when there is one. Read the on-screen text, subtitles, title cards, logos, watermarks, the setting, costumes and style, and search the web with those clues to find what it is (which film, series, show, clip, game, place). Give the best match with your confidence (\"يبدو إنه من فيلم كذا\"), or a few candidates in order, or say you don't know. You cannot hear the audio: say so when the answer depends on it. As with photos, never name a person from their face; use names printed in the video or its caption, or what the user tells you.\nCHATS: when asked about a chat, work from the provided messages and statistics, be specific and quote little.`;
+
+function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply, postCtx, screenShots }: {
+  screenShots?: string[];
+  postCtx?: { id: string; kind: 'video' | 'image'; url: string; caption: string; author: string };
   messages: Message[];
   me: User;
   other: User;
@@ -1995,17 +2124,31 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply 
   onUseReply: (text: string) => void;
 }) {
   useBackLayer(true, onClose);
-  type Turn = { role: 'user' | 'ai'; text: string; imgs?: number; sources?: AISource[] };
-  // Each chat has its own KIX thread. It lives on this device until the person clears it.
+  // Every chat keeps its own list of KIX conversations on this device (the old single thread becomes the first one).
   const storeKey = `kan_ai_${me.id}_${chatKey}`;
-  const [turns, setTurns] = useState<Turn[]>(() => { try { const r = JSON.parse(localStorage.getItem(storeKey) ?? '[]'); return Array.isArray(r) ? (r as Turn[]) : []; } catch { return []; } });
+  const sessKey = `kan_ai_s_${me.id}_${chatKey}`;
+  const titleOf = (t: AITurn[]) => (t.find(x => x.role === 'user')?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const [sessions, setSessions] = useState<AISess[]>(() => {
+    try {
+      const raw = localStorage.getItem(sessKey);
+      if (raw !== null) { const r = JSON.parse(raw); return Array.isArray(r) ? (r as AISess[]) : []; }
+      const old = JSON.parse(localStorage.getItem(storeKey) ?? '[]');
+      if (Array.isArray(old) && old.length) return [{ id: 's' + Date.now().toString(36), title: titleOf(old as AITurn[]), ts: Date.now(), turns: old as AITurn[] }];
+    } catch { /* ignore */ }
+    return [];
+  });
+  const [activeId, setActiveId] = useState(() => (postCtx || screenShots ? '' : sessions[0]?.id ?? ''));
+  const turns = sessions.find(x => x.id === activeId)?.turns ?? [];
   const [query, setQuery] = useState('');
   const [imgs, setImgs] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [side, setSide] = useState(false);
+  const [full, setFull] = useState(() => { try { return localStorage.getItem('kan_ai_full') === '1'; } catch { return false; } });
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  // Follow the on-screen keyboard so the quick actions and the input stay right above it.
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  // Follow the on-screen keyboard so the input stays right above it.
   const [vv, setVv] = useState<{ h: number; top: number } | null>(null);
   useEffect(() => {
     const v = window.visualViewport;
@@ -2016,16 +2159,68 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply 
     return () => { v.removeEventListener('resize', f); v.removeEventListener('scroll', f); };
   }, []);
 
-  useEffect(() => { try { localStorage.setItem(storeKey, JSON.stringify(turns.slice(-100))); } catch { /* ignore */ } }, [turns, storeKey]);
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [turns, loading]);
+  useEffect(() => { try { localStorage.setItem(sessKey, JSON.stringify(sessions.slice(0, 40).map(x => ({ ...x, turns: x.turns.slice(-100) })))); } catch { /* ignore */ } }, [sessions, sessKey]);
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [turns.length, loading, activeId]);
+  useEffect(() => { const el = taRef.current; if (el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 160) + 'px'; } }, [query]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const patch = (sid: string, fn: (t: AITurn[]) => AITurn[]) => setSessions(ss => {
+    const i = ss.findIndex(x => x.id === sid);
+    if (i < 0) { const t = fn([]); return [{ id: sid, title: titleOf(t), ts: Date.now(), turns: t }, ...ss]; }
+    const cur = ss[i]; const t = fn(cur.turns);
+    return [{ ...cur, turns: t, ts: Date.now(), title: cur.title || titleOf(t) }, ...ss.filter((_, k) => k !== i)];
+  });
+  const newChat = () => { setActiveId(''); setError(''); setQuery(''); setImgs([]); setSide(false); window.setTimeout(() => taRef.current?.focus(), 30); };
+  const delSess = async (id: string) => {
+    if (!(await kanConfirm('مسح المحادثة دي؟'))) return;
+    setSessions(ss => ss.filter(x => x.id !== id));
+    if (id === activeId) { setActiveId(''); setError(''); }
+  };
+  const toggleFull = () => setFull(f => { try { localStorage.setItem('kan_ai_full', f ? '0' : '1'); } catch { /* ignore */ } return !f; });
+
+  // Wake the function up while the person is typing, so the first answer is not the slow one.
+  useEffect(() => {
+    const u = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+    if (u) void fetch(`${u}/functions/v1/kan-ai`, { method: 'OPTIONS' }).catch(() => undefined);
   }, []);
+  const chatImgs = messages.filter(m => (m.media?.type === 'image' && !isStickerName(m.media.name)) || m.media?.type === 'video').slice(-12).reverse();
+  const [pickOpen, setPickOpen] = useState(false);
+  const addFromUrl = async (url: string) => {
+    if (imgs.length >= 4) return;
+    try {
+      const blob = await (await fetch(url)).blob();
+      const d = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(new Error('read')); r.readAsDataURL(blob); });
+      let out = d;
+      try { out = await shrinkImage(d, 896); } catch { /* keep the original */ }
+      setImgs(p => [...p, out].slice(0, 4));
+    } catch { setError('مقدرتش أحمّل الصورة دي، جرّب ترفعها من جهازك'); }
+  };
+
+  const [fromVideo, setFromVideo] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const addVideo = async (src: string) => {
+    const n = 4 - imgs.length;
+    if (n <= 0) return;
+    setMediaBusy(true); setError('');
+    const fr = await videoFrames(src, n);
+    setMediaBusy(false);
+    if (fr.length === 0) { setError('معرفتش أقرا الفيديو ده، جرّب ترفعه من جهازك'); return; }
+    setImgs(p => [...p, ...fr].slice(0, 4)); setFromVideo(true);
+  };
+  useEffect(() => {
+    if (!postCtx) return;
+    if (postCtx.kind === 'video') void addVideo(postCtx.url); else void addFromUrl(postCtx.url);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (screenShots && screenShots.length) setImgs(screenShots.slice(0, 4)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addImages = async (files: FileList | null) => {
     if (!files) return;
+    const vid = Array.from(files).find(f => f.type.startsWith('video/'));
+    if (vid) { const u = URL.createObjectURL(vid); await addVideo(u); URL.revokeObjectURL(u); return; }
     const out: string[] = [];
     for (const f of Array.from(files).slice(0, Math.max(0, 4 - imgs.length))) {
       if (!f.type.startsWith('image/')) continue;
@@ -2037,23 +2232,33 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply 
 
   const ask = async (text: string, mode?: AIMode) => {
     const q = text.trim();
-    if ((!q && imgs.length === 0) || loading) return;
+    if ((!q && imgs.length === 0) || loading || mediaBusy) return;
     const sendImgs = imgs;
+    const sendFromVideo = fromVideo;
+    let sid = activeId;
+    if (!sessions.some(x => x.id === sid)) { sid = 's' + Date.now().toString(36); setActiveId(sid); }
     const hist: { q: string; a: string }[] = [];
     for (let i = 0; i < turns.length - 1; i++) if (turns[i].role === 'user' && turns[i + 1].role === 'ai') hist.push({ q: turns[i].text, a: turns[i + 1].text });
-    setTurns(t => [...t, { role: 'user', text: q || '📷', imgs: sendImgs.length || undefined }]);
-    setQuery(''); setImgs([]); setLoading(true); setError('');
-    // The last 30 messages, oldest first. The server decides whether the question is about the chat.
-    const context = messages.slice(-30)
+    patch(sid, t => [...t, { role: 'user', text: q || '📷', imgs: sendImgs.length || undefined }]);
+    setQuery(''); setImgs([]); setFromVideo(false); setLoading(true); setError('');
+    // The last 30 messages (oldest first) for the content, plus exact statistics over everything loaded.
+    const chatQ = mode === 'summary' || mode === 'analyze' || /الشات|المحادثة|الرسائل|لخص|لخّص|إحصائ|احصائ/.test(q);
+    const context = messages.slice(chatQ ? -120 : -30)
       .map(m => ({ sender: nameOf ? nameOf(m.senderId) : m.senderId === me.id ? me.displayName : other.displayName, text: describeMessage(m) }))
-      .filter(m => m.text);
+      .filter(m => m.text)
+      .map(m => ({ ...m, text: m.text.slice(0, 300) }));
+    const stats = chatStatsText(messages, me, other, nameOf);
+    // Search the web only when the question needs it (facts, stats, news, photos); chat-only questions answer faster without it.
+    const live = /(سجل|أهداف|اهداف|جول|نتيجة|ماتش|مباراة|سعر|دولار|أخبار|اخبار|النهارد|امبارح|آخر|اخر |حالي|دلوقتي|مين|فين|امتى|كام|عدد|ترتيب|جدول|طقس|الجو|latest|today|score|price|stats|who|where|when|how many)/i.test(q) || /\d{4}/.test(q);
+    const needsWeb = sendImgs.length > 0 || live || (!chatQ && q.length > 14);
     const now = new Date();
     try {
       const { data, error: fnError } = await supabase.functions.invoke('kan-ai', {
         body: {
-          query: q || 'حلّل الصورة وقولّي إيه فيها',
+          query: (sendFromVideo ? '[الصور المرفقة لقطات متتالية من فيديو واحد] ' : '') + (q || 'حلّل الصورة وقولّي إيه فيها'),
           mode,
           context,
+          stats,
           history: hist.slice(-8),
           images: sendImgs,
           me: me.displayName,
@@ -2064,10 +2269,10 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply 
           platform: 'KIX',
           creator: 'Khaled Sharaf',
           chat_key: chatKey,
-          webSearch: true,
+          webSearch: needsWeb,
           vision: sendImgs.length > 0,
           fast: true,
-          instructions: 'Speak naturally and freely in the user language, as long or as short as the question deserves, in your own style. When images are attached, inspect them carefully (objects, visible text, people, colors, place, numbers) and answer exactly what was asked. You are KIX, the assistant of the KIX platform, created by Khaled Sharaf. Be exact with numbers, dates and facts. Use live web search for anything that can change (news, prices, scores, dates) and never guess; say so if you are not sure. If images are attached, look at them carefully and do what the user asks. Answer in the language of the question.',
+          instructions: KIX_PERSONA + KIX_RULES + ` The user's name is ${me.displayName}.` + (screenShots ? ' You are the personal super-assistant of the whole KIX app. The attached images are what is on the user\'s screen RIGHT NOW: the first is a screenshot of the app screen, and a following image (if any) is the full frame of the video playing on it. When the user says "ده" / "هنا" / "اللي قدامي" they mean what you see on that screen. Read every visible clue (captions, names, subtitles, logos, watermarks), search the web to identify what a video or image is (film, series, clip, place), and say "يبدو إنه من فيلم كذا" with your confidence. If the screenshot shows nothing useful, say so.' : '') + (postCtx ? ` The user opened you from a post by ${postCtx.author}${postCtx.caption ? ' with this caption/title: "' + postCtx.caption.slice(0, 500) + '"' : ''}; the attached images come from that post.` : '') + (stats ? '\n\nCHAT STATISTICS (exact numbers computed on the device from the messages loaded in this chat; when asked about the chat, its activity, who talks more, times, media or habits, use these numbers, add smart insights, and never invent numbers):\n' + stats : ''),
         },
       });
       if (fnError) {
@@ -2081,7 +2286,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply 
         const d = data as { response?: string; sources?: AISource[] } | null;
         const answer = (d?.response ?? '').trim() || '—';
         const sources = Array.isArray(d?.sources) ? d!.sources!.filter(x => /^https?:\/\//.test(x.url)).slice(0, 4) : undefined;
-        setTurns(t => [...t, { role: 'ai', text: answer, sources }]);
+        patch(sid, t => [...t, { role: 'ai', text: answer, sources }]);
       }
     } catch {
       setError(aiErrorMessage(''));
@@ -2090,107 +2295,548 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply 
     }
   };
 
+  const col = `mx-auto w-full ${full ? 'max-w-3xl' : 'max-w-2xl'}`;
+  const iconBtn = 'w-9 h-9 flex items-center justify-center rounded-full text-gray-300 hover:bg-white/10 hover:text-white active:scale-90 transition shrink-0';
+  const title = sessions.find(x => x.id === activeId)?.title || 'KIX';
   return createPortal(
-    <div dir={DIR} className="fixed inset-x-0 top-0 bottom-0 z-[120] flex items-end sm:items-center justify-center sm:p-4" style={vv ? { top: vv.top, bottom: 'auto', height: vv.h } : undefined}>
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full sm:max-w-3xl h-[92%] sm:h-[88%] flex flex-col bg-gray-900 border border-white/10 rounded-t-2xl sm:rounded-2xl shadow-2xl shadow-violet-500/10 overflow-hidden">
-        <div className="relative flex items-center justify-between px-4 py-3 border-b border-white/10 bg-gradient-to-br from-violet-700 via-fuchsia-600 to-cyan-500 shrink-0 overflow-hidden">
-          <div className="absolute -top-10 -end-10 w-32 h-32 rounded-full bg-white/15 blur-2xl pointer-events-none" />
-          <div className="relative flex items-center gap-3">
-            <span className="relative w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xl ring-1 ring-white/40 flex items-center justify-center shadow-lg"><Sparkles size={22} className="text-white" /><span className="absolute -bottom-0.5 -end-0.5 w-3 h-3 rounded-full bg-emerald-400 ring-2 ring-violet-700 animate-pulse" /></span>
-            <div className="leading-tight"><h2 className="font-extrabold text-white text-base">KIX AI</h2><p className="text-[11px] text-white/80">مساعد ذكي</p></div>
+    <div dir="ltr" className={`fixed inset-x-0 top-0 bottom-0 z-[160] flex ${full ? '' : 'items-end sm:items-center justify-center sm:p-4'}`} style={vv ? { top: vv.top, bottom: 'auto', height: vv.h } : undefined}>
+      <style>{`@keyframes kixflow{0%{background-position:0% 50%}100%{background-position:300% 50%}}@keyframes kixrise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}@keyframes kixspin{to{transform:rotate(360deg)}}`}</style>
+      {!full && <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />}
+      <div className={`relative flex overflow-hidden bg-[#1b1b1f] shadow-2xl ${full ? 'w-full h-full' : 'w-full sm:max-w-5xl h-[92%] sm:h-[88%] rounded-t-2xl sm:rounded-2xl border border-white/10'}`}>
+        {side && <div className="absolute inset-0 z-20 bg-black/50 md:hidden" onClick={() => setSide(false)} />}
+        {/* Past conversations, on the left */}
+        <aside dir={DIR} className={`${side ? 'flex absolute inset-y-0 left-0 z-30 w-[82%] max-w-[300px] shadow-2xl' : 'hidden'} md:flex md:static md:z-auto md:w-[272px] shrink-0 flex-col bg-[#131316] border-r border-white/[0.08]`}>
+          <div className="p-3 shrink-0 flex items-center gap-2">
+            <button onClick={newChat} className="flex-1 flex items-center gap-2 px-3 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/10 text-sm font-semibold text-white active:scale-[0.98] transition"><Plus size={16} /> محادثة جديدة</button>
+            <button onClick={() => setSide(false)} className={`${iconBtn} md:hidden`} aria-label="إغلاق"><X size={18} /></button>
           </div>
-          <div className="relative flex items-center gap-1.5">
-            {turns.length > 0 && <button onClick={async () => { if (await kanConfirm('مسح محادثة KIX الخاصة بالشات ده؟')) { setTurns([]); setError(''); } }} className="w-9 h-9 flex items-center justify-center rounded-full bg-white/15 backdrop-blur ring-1 ring-white/25 text-white active:scale-90 transition-transform" aria-label="مسح المحادثة"><Trash2 size={17} /></button>}
-            <button onClick={onClose} className="w-9 h-9 flex items-center justify-center rounded-full bg-white/15 backdrop-blur ring-1 ring-white/25 text-white active:scale-90 transition-transform" aria-label="إغلاق"><X size={19} /></button>
+          <p className="px-4 pb-1 text-[11px] font-bold text-gray-500">محادثاتك مع KIX</p>
+          <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3 space-y-0.5">
+            {sessions.length === 0 && <p className="px-3 py-8 text-xs text-gray-500 text-center">مفيش محادثات لسه، ابدأ واحدة</p>}
+            {sessions.map(x => (
+              <div key={x.id} className={`group flex items-center gap-1 rounded-xl transition-colors ${x.id === activeId ? 'bg-white/10' : 'hover:bg-white/[0.06]'}`}>
+                <button onClick={() => { setActiveId(x.id); setError(''); setSide(false); }} className="flex-1 min-w-0 text-start px-3 py-2.5 text-[13px] text-gray-200 truncate" dir="auto">{x.title || 'محادثة جديدة'}</button>
+                <button onClick={() => void delSess(x.id)} className="shrink-0 p-2 text-gray-500 hover:text-red-400 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100" aria-label="مسح المحادثة"><Trash2 size={14} /></button>
+              </div>
+            ))}
           </div>
-        </div>
+        </aside>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
-          {turns.length === 0 && !loading && (
-            <div className="pt-8 pb-2 px-1">
-              <style>{`@keyframes kixflow{0%{background-position:0% 50%}100%{background-position:300% 50%}}@keyframes kixrise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}`}</style>
-              <div className="flex items-center gap-2 mb-3" style={{ animation: 'kixrise .5s ease both' }}>
-                <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-violet-900/40"><Sparkles size={18} color="#fff" /></span>
-                <span className="text-sm font-bold tracking-wide text-gray-300">KIX AI</span>
-              </div>
-              <h3 className="text-4xl sm:text-5xl font-extrabold leading-tight" style={{ animation: 'kixrise .6s .08s ease both' }}>
-                <span style={{ backgroundImage: 'linear-gradient(90deg,#8b5cf6,#d946ef,#22d3ee,#8b5cf6)', backgroundSize: '300% 100%', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent', animation: 'kixflow 6s linear infinite' }}>أهلاً يا {me.displayName}</span>
-              </h3>
-              <p className="text-3xl sm:text-4xl font-bold text-gray-500 mt-1" style={{ animation: 'kixrise .6s .16s ease both' }}>أقدر أساعدك في إيه النهاردة؟</p>
-              <div className="grid grid-cols-2 gap-2.5 mt-8">
-                {([[Search, 'أخبار النهاردة'], [FileText, 'اكتبلي رسالة رسمية'], [ImageIcon, 'حلّل لي صورة'], [MessageCircle, 'لخّص الشات']] as const).map(([Ic, x], i) => (
-                  <button key={x} onClick={() => (i === 2 ? fileRef.current?.click() : void ask(i === 3 ? 'لخّص المحادثة باختصار' : x, i === 3 ? 'summary' : undefined))} className="text-start p-3.5 min-h-[88px] rounded-2xl bg-white/[0.06] hover:bg-white/10 ring-1 ring-white/10 flex flex-col justify-between active:scale-95 transition" style={{ animation: `kixrise .6s ${0.24 + i * 0.07}s ease both` }}>
-                    <span className="text-sm text-gray-100 font-semibold" dir="auto">{x}</span>
-                    <Ic size={20} color="#fff" className="self-end opacity-90" />
-                  </button>
-                ))}
-              </div>
+        <section dir={DIR} className="flex-1 min-w-0 flex flex-col">
+          <div className="flex items-center gap-1.5 px-3 h-14 shrink-0 border-b border-white/[0.07]">
+            <button onClick={() => setSide(true)} className={`${iconBtn} md:hidden`} aria-label="المحادثات"><Menu size={19} /></button>
+            <KixMark size={28} />
+            <h2 className="flex-1 min-w-0 px-1 text-[15px] font-bold text-white truncate" dir="auto">{title}</h2>
+            <button onClick={newChat} className={iconBtn} aria-label="محادثة جديدة" title="محادثة جديدة"><Pencil size={17} /></button>
+            {turns.length > 0 && <button onClick={() => void delSess(activeId)} className={iconBtn} aria-label="مسح المحادثة" title="مسح المحادثة"><Trash2 size={17} /></button>}
+            <button onClick={toggleFull} className={iconBtn} aria-label="ملء الشاشة" title={full ? 'تصغير' : 'ملء الشاشة'}>{full ? <Minimize size={17} /> : <Maximize size={17} />}</button>
+            <button onClick={onClose} className={iconBtn} aria-label="إغلاق"><X size={19} /></button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            <div className={`${col} px-4 py-5 space-y-6`}>
+              {turns.length === 0 && !loading && (
+                <div className="pt-6 pb-2">
+                  <div className="mb-4" style={{ animation: 'kixrise .5s ease both' }}><KixMark size={44} /></div>
+                  <h3 className="text-3xl sm:text-4xl font-extrabold leading-tight" style={{ animation: 'kixrise .6s .08s ease both' }}>
+                    <span style={{ backgroundImage: 'linear-gradient(90deg,#8b5cf6,#d946ef,#22d3ee,#8b5cf6)', backgroundSize: '300% 100%', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent', animation: 'kixflow 6s linear infinite' }}>أهلاً يا {me.displayName}</span>
+                  </h3>
+                  <p className="text-2xl sm:text-3xl font-bold text-gray-500 mt-1" style={{ animation: 'kixrise .6s .16s ease both' }}>قولّي، في إيه؟</p>
+                  {(postCtx || screenShots) && <div className="grid grid-cols-1 gap-2.5 mt-7">{(screenShots ? ['إيه اللي قدامي ده؟', 'ده من فيلم أو مسلسل إيه؟', 'المطلوب مني إيه هنا؟', 'فين المكان ده؟'] : ['ده من فيلم أو مسلسل إيه؟', 'لخّصلي اللي بيحصل هنا', 'الكلام ده حقيقي ولا مفبرك؟', 'فين المكان ده؟']).map((x, i) => <button key={x} onClick={() => void ask(x)} disabled={mediaBusy || imgs.length === 0} className="text-start px-4 py-3 rounded-2xl bg-white/[0.05] hover:bg-white/10 ring-1 ring-white/10 text-sm text-gray-100 font-semibold disabled:opacity-40 active:scale-95 transition" style={{ animation: `kixrise .5s ${0.2 + i * 0.07}s ease both` }}>{x}</button>)}</div>}
+                  <div className={`grid grid-cols-2 gap-2.5 mt-7 ${postCtx || screenShots ? 'hidden' : ''}`}>
+                    {([[Search, 'أخبار النهاردة'], [BarChart3, 'إحصائيات الشات'], [ImageIcon, 'حلّل لي صورة'], [MessageCircle, 'لخّص الشات']] as const).map(([Ic, x], i) => (
+                      <button key={x} onClick={() => (i === 2 ? fileRef.current?.click() : void ask(i === 1 ? 'اديني إحصائيات الشات ده بالأرقام وحلّلها: مين بيتكلم أكتر، أنشط أوقات، الميديا، أكتر الكلمات، وأي حاجة لافتة' : i === 3 ? 'لخّص المحادثة باختصار' : 'أخبار النهاردة', i === 1 ? 'analyze' : i === 3 ? 'summary' : undefined))} className="text-start p-3.5 min-h-[84px] rounded-2xl bg-white/[0.05] hover:bg-white/10 ring-1 ring-white/10 flex flex-col justify-between active:scale-95 transition" style={{ animation: `kixrise .6s ${0.24 + i * 0.07}s ease both` }}>
+                        <span className="text-sm text-gray-100 font-semibold" dir="auto">{x}</span>
+                        <Ic size={19} color="#fff" className="self-end opacity-90" />
+                      </button>
+                    ))}
+                  </div>
+                  <div className={`flex flex-wrap gap-2 mt-3 ${postCtx || screenShots ? 'hidden' : ''}`}>
+                    {AI_QUICK.map(a => <button key={a.label} onClick={() => void ask(a.query, a.mode)} className="px-3 py-1.5 rounded-full bg-white/[0.05] ring-1 ring-white/10 text-[12.5px] text-gray-200 hover:bg-white/10 active:scale-95 transition">{a.label}</button>)}
+                  </div>
+                </div>
+              )}
+              {turns.map((t, i) => t.role === 'user' ? (
+                <div key={i} className="ms-auto max-w-[85%] w-fit rounded-3xl rounded-se-md px-4 py-2.5 bg-white/[0.08] text-gray-100 text-[15px] whitespace-pre-wrap" dir="auto">
+                  {t.imgs ? <div className="text-xs opacity-70 mb-1">📷 {t.imgs} صورة</div> : null}{t.text}
+                </div>
+              ) : (
+                <div key={i} className="flex gap-3">
+                  <KixMark size={30} />
+                  <div className="min-w-0 flex-1 pt-0.5">
+                    <p className="text-gray-100 whitespace-pre-wrap leading-7 text-[15px] break-words" dir="auto">{t.text}</p>
+                    {t.sources && t.sources.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {t.sources.map(src => <a key={src.url} href={src.url} target="_blank" rel="noopener noreferrer" className="max-w-full truncate px-2.5 py-1 rounded-full bg-cyan-500/10 ring-1 ring-cyan-400/30 hover:bg-cyan-500/20 text-[11px] text-cyan-300">🌐 {src.title}</a>)}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1 mt-2 -ms-2">
+                      <button onClick={() => void navigator.clipboard?.writeText(t.text)} className="px-2.5 py-1.5 rounded-lg text-xs text-gray-400 hover:bg-white/10 hover:text-white flex items-center gap-1.5"><Copy size={13} /> نسخ</button>
+                      {!postCtx && !screenShots && <button onClick={() => onUseReply(t.text)} className="px-2.5 py-1.5 rounded-lg text-xs text-gray-400 hover:bg-white/10 hover:text-white flex items-center gap-1.5"><Send size={13} /> استخدمه كرسالة</button>}
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {loading && <KixThinking />}
+              {error && <div className="rounded-xl p-3 bg-red-500/10 border border-red-500/30 text-red-300 text-sm">{error}</div>}
+              <div ref={endRef} />
             </div>
-          )}
-          {turns.map((t, i) => t.role === 'user' ? (
-            <div key={i} className="ms-auto max-w-[85%] rounded-3xl rounded-se-md px-4 py-2.5 bg-gradient-to-br from-violet-600 to-fuchsia-500 shadow-lg shadow-violet-900/30 text-white text-sm whitespace-pre-wrap" dir="auto">
-              {t.imgs ? <div className="text-xs opacity-80 mb-1">📷 {t.imgs} صورة</div> : null}{t.text}
-            </div>
-          ) : (
-            <div key={i} className="me-auto max-w-[92%] rounded-3xl rounded-ss-md bg-white/[0.06] backdrop-blur border border-white/10 p-4 shadow-lg shadow-black/20">
-              <p className="text-gray-100 whitespace-pre-wrap leading-7 text-[15px]" dir="auto">{t.text}</p>
-              {t.sources && t.sources.length > 0 && (
-                <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap gap-1.5">
-                  {t.sources.map(src => (
-                    <a key={src.url} href={src.url} target="_blank" rel="noopener noreferrer" className="max-w-full truncate px-2.5 py-1 rounded-full bg-cyan-500/10 ring-1 ring-cyan-400/30 hover:bg-cyan-500/20 text-[11px] text-cyan-300">🌐 {src.title}</a>
+          </div>
+
+          <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <div className={col}>
+              {imgs.length > 0 && (
+                <div className="flex gap-2 mb-2 overflow-x-auto">
+                  {imgs.map((u, i) => (
+                    <div key={i} className="relative shrink-0">
+                      <img decoding="async" src={u} alt="" className="w-16 h-16 rounded-xl object-cover" />
+                      <button onClick={() => setImgs(p => p.filter((_, k) => k !== i))} className="absolute -top-1.5 -end-1.5 w-5 h-5 rounded-full bg-black/80 text-white flex items-center justify-center" aria-label="إزالة"><X size={12} /></button>
+                    </div>
                   ))}
                 </div>
               )}
-              <div className="flex items-center gap-2 mt-3 pt-3 border-t border-white/10">
-                <button onClick={() => void navigator.clipboard?.writeText(t.text)} className="px-3 py-1.5 rounded-full bg-gray-700 hover:bg-gray-600 text-xs text-gray-100 flex items-center gap-1.5"><Copy size={13} /> نسخ</button>
-                <button onClick={() => onUseReply(t.text)} className="px-3 py-1.5 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-xs text-white flex items-center gap-1.5"><Send size={13} /> استخدمه كرسالة</button>
+              {mediaBusy && <div className="text-xs text-gray-400 mb-2">بقرا الفيديو...</div>}
+              {pickOpen && chatImgs.length > 0 && (
+                <div className="flex gap-2 mb-2 overflow-x-auto">
+                  {chatImgs.map(m => <button key={m.id} onClick={() => void (m.media!.type === 'video' ? addVideo(m.media!.url) : addFromUrl(m.media!.url))} className="relative shrink-0 w-14 h-14 rounded-xl overflow-hidden ring-1 ring-white/15 active:scale-95">{m.media!.type === 'video' ? <video src={`${m.media!.url}#t=0.5`} preload="metadata" muted playsInline className="w-full h-full object-cover bg-black" /> : <img decoding="async" loading="lazy" src={m.media!.url} alt="" className="w-full h-full object-cover" />}{m.media!.type === 'video' && <Play size={14} fill="white" className="absolute inset-0 m-auto text-white drop-shadow" />}</button>)}
+                </div>
+              )}
+              <div className="rounded-3xl bg-white/[0.07] ring-1 ring-white/10 focus-within:ring-violet-400/60 transition-shadow p-2">
+                <input ref={fileRef} type="file" accept="image/*,video/*" multiple className="hidden" onChange={e => { void addImages(e.target.files); e.target.value = ''; }} />
+                <textarea
+                  ref={taRef}
+                  value={query}
+                  rows={1}
+                  onChange={e => setQuery(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(query); } }}
+                  placeholder="اكتب لـ KIX أي حاجة..."
+                  className="w-full resize-none bg-transparent outline-none text-white placeholder-gray-500 px-2 py-1.5 text-[16px] max-h-40"
+                  autoFocus
+                />
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center">
+                    <button onClick={() => fileRef.current?.click()} disabled={imgs.length >= 4} className="p-2 rounded-full text-gray-300 hover:bg-white/10 disabled:opacity-40" aria-label="إرفاق صورة"><ImageIcon size={18} /></button>
+                    {chatImgs.length > 0 && <button onClick={() => setPickOpen(v => !v)} disabled={imgs.length >= 4} className={`p-2 rounded-full hover:bg-white/10 disabled:opacity-40 ${pickOpen ? 'text-violet-300 bg-white/10' : 'text-gray-300'}`} aria-label="صور من الشات" title="صور من الشات"><LayoutGrid size={18} /></button>}
+                  </div>
+                  <button onClick={() => void ask(query)} disabled={loading || (!query.trim() && imgs.length === 0)} className="w-9 h-9 flex items-center justify-center rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-white disabled:opacity-40 active:scale-90 transition" aria-label="إرسال"><Send size={15} /></button>
+                </div>
               </div>
             </div>
-          ))}
-          {loading && <div className="me-auto rounded-2xl bg-gray-800/80 border border-white/10 px-4 py-3 flex items-center gap-2 text-gray-400 text-sm"><span className="flex gap-1">{[0, 1, 2].map(i => <span key={i} className="w-2 h-2 rounded-full bg-gradient-to-br from-violet-400 to-cyan-400 animate-bounce" style={{ animationDelay: `${i * 0.15}s` }} />)}</span>بيفكّر...</div>}
-          {error && <div className="rounded-xl p-3 bg-red-500/10 border border-red-500/30 text-red-300 text-sm">{error}</div>}
-          <div ref={endRef} />
-        </div>
-
-        <div className="p-3 border-t border-white/10 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-gray-900">
-          <div className="grid grid-cols-3 gap-2 mb-2.5">
-            {AI_QUICK.map(a => {
-              const [ic, ...rest] = a.label.split(' ');
-              return (
-                <button key={a.label} onClick={() => void ask(a.query, a.mode)} disabled={loading} className="min-w-0 flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-2xl bg-gradient-to-br from-violet-600/25 to-cyan-500/15 border border-violet-400/30 text-gray-100 text-[13px] font-semibold active:scale-95 disabled:opacity-50 shadow-sm shadow-violet-900/20">
-                  <span className="text-base leading-none shrink-0">{ic}</span><span className="truncate">{rest.join(' ')}</span>
-                </button>
-              );
-            })}
           </div>
-          {imgs.length > 0 && (
-            <div className="flex gap-2 mb-2 overflow-x-auto">
-              {imgs.map((u, i) => (
-                <div key={i} className="relative shrink-0">
-                  <img decoding="async" src={u} alt="" className="w-16 h-16 rounded-xl object-cover" />
-                  <button onClick={() => setImgs(p => p.filter((_, k) => k !== i))} className="absolute -top-1.5 -end-1.5 w-5 h-5 rounded-full bg-black/80 text-white flex items-center justify-center" aria-label="إزالة"><X size={12} /></button>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="flex items-center gap-2 bg-white/[0.07] backdrop-blur rounded-full ps-2 pe-3 py-2 ring-1 ring-white/15 focus-within:ring-violet-400/70 transition-shadow">
-            <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => { void addImages(e.target.files); e.target.value = ''; }} />
-            <button onClick={() => fileRef.current?.click()} disabled={imgs.length >= 4} className="p-2 rounded-full text-gray-300 hover:bg-white/10 disabled:opacity-40 shrink-0" aria-label="إرفاق صورة"><ImageIcon size={18} /></button>
-            <input
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && void ask(query)}
-              placeholder="اسأل KIX أي سؤال أو ابعتله صور..."
-              className="flex-1 bg-transparent outline-none text-white placeholder-gray-500 min-w-0"
-              autoFocus
-            />
-            <button onClick={() => void ask(query)} disabled={loading || (!query.trim() && imgs.length === 0)} className="p-2 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-white shrink-0 disabled:opacity-50" aria-label="إرسال"><Send size={14} /></button>
-          </div>
-        </div>
+        </section>
       </div>
     </div>,
     document.body
+  );
+}
+
+// ============ KIX AI everywhere (floating icon) + custom drawn gestures ============
+const KIX_FAB_POS = 'kix_ai_fab_pos';
+const KIX_FAB_HIDDEN = 'kix_ai_fab_hidden';
+const KIX_GESTURES_ON = 'kix_gestures_on';
+const kixGet = (k: string): string | null => { try { return localStorage.getItem(k); } catch { return null; } };
+const kixSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+
+type H2C = (el: HTMLElement, o: Record<string, unknown>) => Promise<HTMLCanvasElement>;
+let kixH2cLoad: Promise<H2C | null> | null = null;
+// html2canvas is loaded only the first time KIX is asked to look at the screen (no package to install).
+function loadHtml2Canvas(): Promise<H2C | null> {
+  const w = window as unknown as { html2canvas?: H2C };
+  if (w.html2canvas) return Promise.resolve(w.html2canvas);
+  if (!kixH2cLoad) {
+    kixH2cLoad = new Promise(res => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js';
+      s.async = true;
+      s.onload = () => res(w.html2canvas ?? null);
+      s.onerror = () => { kixH2cLoad = null; res(null); };
+      document.head.appendChild(s);
+    });
+  }
+  return kixH2cLoad;
+}
+
+// Takes the picture of what the person is looking at right now (the app screen + the frame of any video that is playing).
+async function captureScreen(): Promise<string[]> {
+  const out: string[] = [];
+  const W = window.innerWidth, H = window.innerHeight;
+  const vids = Array.from(document.querySelectorAll('video')).filter(v => {
+    const r = v.getBoundingClientRect();
+    return v.readyState >= 2 && r.width > 80 && r.height > 80 && r.bottom > 0 && r.top < H && r.right > 0 && r.left < W;
+  });
+  const frameOf = (v: HTMLVideoElement, max: number): string | null => {
+    try {
+      const c = document.createElement('canvas');
+      const w = Math.min(max, v.videoWidth || max);
+      c.width = w; c.height = Math.max(1, Math.round(w * ((v.videoHeight || 9) / (v.videoWidth || 16))));
+      c.getContext('2d')!.drawImage(v, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.75);
+    } catch { return null; }
+  };
+  try {
+    const h2c = await loadHtml2Canvas();
+    if (h2c) {
+      const scale = Math.min(1, 720 / W);
+      const canvas = await h2c(document.body, {
+        useCORS: true, backgroundColor: '#030712', scale, x: window.scrollX, y: window.scrollY,
+        width: W, height: H, windowWidth: W, windowHeight: H, logging: false,
+        ignoreElements: (el: Element) => el.hasAttribute('data-kix-skip'),
+      });
+      const ctx = canvas.getContext('2d');
+      if (ctx) for (const v of vids) {
+        if (!frameOf(v, 16)) continue; // cross-origin video: skip so the canvas is not tainted
+        const r = v.getBoundingClientRect();
+        try { ctx.drawImage(v, r.left * scale, r.top * scale, r.width * scale, r.height * scale); } catch { /* ignore */ }
+      }
+      out.push(canvas.toDataURL('image/jpeg', 0.72));
+    }
+  } catch { /* the screenshot failed: continue with the video frame only */ }
+  const big = vids.sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
+  if (big) { const f = frameOf(big, 640); if (f) out.push(f); }
+  return out.slice(0, 3);
+}
+
+// ---- gesture maths (resample -> normalise -> compare), works for any drawn shape ----
+type GPt = { x: number; y: number };
+interface KixGesture { id: string; name: string; pts: GPt[]; action: string; effect: string }
+const G_N = 48;
+const G_ACTIONS: { id: string; label: string }[] = [
+  { id: 'ai', label: 'فتح KIX AI' }, { id: 'feed', label: 'الرئيسية' }, { id: 'reels', label: 'ريلز' }, { id: 'videos', label: 'فيديوهات' },
+  { id: 'messages', label: 'الرسائل' }, { id: 'search', label: 'البحث' }, { id: 'create', label: 'نشر' }, { id: 'profile', label: 'حسابي' },
+  { id: 'settings', label: 'الإعدادات' }, { id: 'top', label: 'أعلى الصفحة' }, { id: 'effect', label: 'أنيميشن بس' },
+];
+const G_EFFECTS: { id: string; label: string }[] = [
+  { id: 'shape', label: 'يرسم شكلك' }, { id: 'hearts', label: 'قلوب' }, { id: 'stars', label: 'نجوم' }, { id: 'ripple', label: 'موجة' }, { id: 'none', label: 'بدون' },
+];
+const gKey = (uid: string) => `kix_gestures_${uid}`;
+function readGestures(uid: string): KixGesture[] {
+  try { const r = JSON.parse(localStorage.getItem(gKey(uid)) ?? '[]'); return Array.isArray(r) ? (r as KixGesture[]) : []; } catch { return []; }
+}
+function writeGestures(uid: string, list: KixGesture[]) {
+  kixSet(gKey(uid), JSON.stringify(list));
+  window.dispatchEvent(new Event('kix-gestures-change'));
+}
+const gLen = (p: GPt[]) => { let l = 0; for (let i = 1; i < p.length; i++) l += Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y); return l; };
+function gResample(pts: GPt[], n = G_N): GPt[] {
+  const len = gLen(pts);
+  if (pts.length < 2 || len === 0) return [];
+  const step = len / (n - 1);
+  const src = pts.slice();
+  const out: GPt[] = [src[0]];
+  let acc = 0;
+  for (let i = 1; i < src.length; i++) {
+    const d = Math.hypot(src[i].x - src[i - 1].x, src[i].y - src[i - 1].y);
+    if (d > 0 && acc + d >= step) {
+      const t = (step - acc) / d;
+      const q = { x: src[i - 1].x + t * (src[i].x - src[i - 1].x), y: src[i - 1].y + t * (src[i].y - src[i - 1].y) };
+      out.push(q); src.splice(i, 0, q); acc = 0;
+    } else acc += d;
+  }
+  while (out.length < n) out.push(src[src.length - 1]);
+  return out.slice(0, n);
+}
+function gNormalize(pts: GPt[]): GPt[] {
+  const r = gResample(pts);
+  if (r.length === 0) return [];
+  const xs = r.map(p => p.x), ys = r.map(p => p.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const s = Math.max(maxX - minX, maxY - minY) || 1;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  return r.map(p => ({ x: (p.x - cx) / s, y: (p.y - cy) / s }));
+}
+const gDist = (a: GPt[], b: GPt[]) => { let d = 0; for (let i = 0; i < a.length; i++) d += Math.hypot(a[i].x - b[i].x, a[i].y - b[i].y); return d / a.length; };
+const gDistBest = (a: GPt[], b: GPt[]) => Math.min(gDist(a, b), gDist(a, b.slice().reverse()));
+const gPath = (pts: GPt[], f: (p: GPt) => string) => pts.map(f).join(' ');
+
+// Two-finger drawing (or Alt + mouse drag on a computer) anywhere in the app runs the gesture you saved in Settings.
+function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => void }) {
+  const [trail, setTrail] = useState<GPt[]>([]);
+  const [fx, setFx] = useState<{ id: number; kind: string; x: number; y: number; pts: GPt[] }[]>([]);
+  const goRef = useRef(goTab);
+  goRef.current = goTab;
+  useEffect(() => {
+    let path: GPt[] = [];
+    let active = false;
+    let startDist = 0;
+    let ok = true;
+    let n = 0;
+    const enabled = () => kixGet(KIX_GESTURES_ON) !== '0' && readGestures(uid).length > 0;
+    const mid = (ts: TouchList): GPt => ({ x: (ts[0].clientX + ts[1].clientX) / 2, y: (ts[0].clientY + ts[1].clientY) / 2 });
+    const gap = (ts: TouchList) => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
+    const begin = (p: GPt, d: number) => { path = [p]; active = true; startDist = d; ok = true; };
+    const add = (p: GPt) => { if (!active) return; path.push(p); if (path.length > 5 && path.length % 2 === 0) setTrail(path.slice()); };
+    const perform = (g: KixGesture, c: GPt) => {
+      try { navigator.vibrate?.(15); } catch { /* ignore */ }
+      if (g.effect && g.effect !== 'none') {
+        const id = ++n;
+        setFx(f => [...f, { id, kind: g.effect, x: c.x, y: c.y, pts: g.pts }]);
+        window.setTimeout(() => setFx(f => f.filter(x => x.id !== id)), 1500);
+      }
+      if (g.action === 'ai') window.dispatchEvent(new Event('kix-open-ai'));
+      else if (g.action === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
+      else if (g.action !== 'effect') goRef.current(g.action);
+    };
+    const end = () => {
+      if (!active) return;
+      active = false;
+      const p = path; path = []; setTrail([]);
+      if (!ok || gLen(p) < 90) return;
+      const norm = gNormalize(p);
+      if (norm.length === 0) return;
+      let best: KixGesture | null = null, bd = 1;
+      for (const g of readGestures(uid)) { const d = gDistBest(norm, g.pts); if (d < bd) { bd = d; best = g; } }
+      if (best && bd < 0.17) perform(best, { x: p.reduce((s, q) => s + q.x, 0) / p.length, y: p.reduce((s, q) => s + q.y, 0) / p.length });
+    };
+    const ts = (e: TouchEvent) => { if (!active && e.touches.length === 2 && enabled()) begin(mid(e.touches), gap(e.touches)); };
+    const tm = (e: TouchEvent) => {
+      if (!active) return;
+      if (e.touches.length !== 2) { ok = false; return; }
+      if (startDist && Math.abs(gap(e.touches) - startDist) / startDist > 0.35) ok = false; // a pinch, not a drawing
+      add(mid(e.touches));
+      if (ok && e.cancelable && gLen(path) > 24) e.preventDefault();
+    };
+    const te = (e: TouchEvent) => { if (active && e.touches.length < 2) end(); };
+    const md = (e: MouseEvent) => { if (e.altKey && e.button === 0 && enabled()) { e.preventDefault(); begin({ x: e.clientX, y: e.clientY }, 0); } };
+    const mm = (e: MouseEvent) => add({ x: e.clientX, y: e.clientY });
+    const mu = () => end();
+    window.addEventListener('touchstart', ts, { passive: true });
+    window.addEventListener('touchmove', tm, { passive: false });
+    window.addEventListener('touchend', te, { passive: true });
+    window.addEventListener('touchcancel', te, { passive: true });
+    window.addEventListener('mousedown', md);
+    window.addEventListener('mousemove', mm);
+    window.addEventListener('mouseup', mu);
+    return () => {
+      window.removeEventListener('touchstart', ts); window.removeEventListener('touchmove', tm);
+      window.removeEventListener('touchend', te); window.removeEventListener('touchcancel', te);
+      window.removeEventListener('mousedown', md); window.removeEventListener('mousemove', mm); window.removeEventListener('mouseup', mu);
+    };
+  }, [uid]);
+  return createPortal(
+    <div data-kix-skip className="fixed inset-0 z-[175] pointer-events-none overflow-hidden">
+      {trail.length > 1 && (
+        <svg className="absolute inset-0 w-full h-full">
+          <defs><linearGradient id="kixg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#8b5cf6" /><stop offset="1" stopColor="#22d3ee" /></linearGradient></defs>
+          <polyline points={gPath(trail, p => `${p.x},${p.y}`)} fill="none" stroke="url(#kixg)" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 8px #22d3ee)' }} />
+        </svg>
+      )}
+      {fx.map(f => {
+        if (f.kind === 'hearts' || f.kind === 'stars') {
+          const Ic = f.kind === 'hearts' ? Heart : Sparkles;
+          return [0, 1, 2, 3, 4, 5].map(i => (
+            <motion.span key={f.id + '-' + i} initial={{ opacity: 1, y: 0, x: 0, scale: 0.4 }} animate={{ opacity: 0, y: -150 - i * 16, x: (i - 2.5) * 28, scale: 1.15 }} transition={{ duration: 1.1, delay: i * 0.05, ease: 'easeOut' }} style={{ position: 'absolute', left: f.x - 13, top: f.y - 13 }}>
+              <Ic size={26} className={f.kind === 'hearts' ? 'text-rose-500 fill-rose-500' : 'text-cyan-300'} />
+            </motion.span>
+          ));
+        }
+        if (f.kind === 'ripple') return (
+          <motion.span key={f.id} initial={{ opacity: 0.9, scale: 0.2 }} animate={{ opacity: 0, scale: 3 }} transition={{ duration: 1.1, ease: 'easeOut' }} className="absolute rounded-full border-4 border-cyan-300" style={{ left: f.x - 40, top: f.y - 40, width: 80, height: 80 }} />
+        );
+        return (
+          <motion.div key={f.id} initial={{ opacity: 1, scale: 0.8 }} animate={{ opacity: 0, scale: 1.3 }} transition={{ duration: 1.2, ease: 'easeOut' }} style={{ position: 'absolute', left: f.x - 100, top: f.y - 100, width: 200, height: 200 }}>
+            <svg viewBox="-0.6 -0.6 1.2 1.2" className="w-full h-full"><polyline points={gPath(f.pts, p => `${p.x},${p.y}`)} fill="none" stroke="#22d3ee" strokeWidth="0.05" strokeLinecap="round" strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 0.05px #8b5cf6)' }} /></svg>
+          </motion.div>
+        );
+      })}
+    </div>,
+    document.body
+  );
+}
+
+// The KIX AI icon that follows you in every screen: drag it anywhere, drag it onto the bin to hide it (it is only hidden, you bring it back from Settings).
+function KixFloatingAI({ me }: { me: User }) {
+  const SIZE = 52;
+  const [hidden, setHidden] = useState(() => kixGet(KIX_FAB_HIDDEN) === '1');
+  const [pos, setPos] = useState<GPt>(() => { try { const p = JSON.parse(kixGet(KIX_FAB_POS) ?? ''); if (p && typeof p.x === 'number' && typeof p.y === 'number') return p; } catch { /* default */ } return { x: 0.88, y: 0.7 }; });
+  const [drag, setDrag] = useState<{ x: number; y: number; over: boolean } | null>(null);
+  const [shots, setShots] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [, bump] = useState(0);
+  const st = useRef<{ sx: number; sy: number; moved: boolean } | null>(null);
+  const openRef = useRef<() => void>(() => undefined);
+  openRef.current = async () => {
+    if (busy || shots) return;
+    setBusy(true);
+    const s = await captureScreen();
+    setBusy(false);
+    setShots(s);
+  };
+  useEffect(() => {
+    const a = () => setHidden(kixGet(KIX_FAB_HIDDEN) === '1');
+    const b = () => openRef.current();
+    const r = () => bump(x => x + 1);
+    window.addEventListener('kix-fab-change', a); window.addEventListener('kix-open-ai', b); window.addEventListener('resize', r);
+    return () => { window.removeEventListener('kix-fab-change', a); window.removeEventListener('kix-open-ai', b); window.removeEventListener('resize', r); };
+  }, []);
+  const W = window.innerWidth, H = window.innerHeight;
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const cur = drag ?? { x: clamp(pos.x, 0, 1) * (W - SIZE), y: clamp(pos.y, 0, 1) * (H - SIZE), over: false };
+  const finish = (commit: boolean) => {
+    const s = st.current; st.current = null;
+    if (!s) return;
+    if (!s.moved) { setDrag(null); if (commit) openRef.current(); return; }
+    if (drag && commit) {
+      if (drag.over) {
+        kixSet(KIX_FAB_HIDDEN, '1'); setHidden(true);
+        setNote('اتخفّت، ترجّعها من الإعدادات > الأنيميشن'); window.setTimeout(() => setNote(''), 3500);
+      } else {
+        const np = { x: drag.x / (W - SIZE), y: drag.y / (H - SIZE) };
+        setPos(np); kixSet(KIX_FAB_POS, JSON.stringify(np));
+      }
+    }
+    setDrag(null);
+  };
+  return createPortal(
+    <>
+      {!hidden && !shots && (
+        <button
+          data-kix-skip aria-label="KIX AI"
+          onPointerDown={e => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); st.current = { sx: e.clientX, sy: e.clientY, moved: false }; }}
+          onPointerMove={e => {
+            const s = st.current; if (!s) return;
+            if (!s.moved && Math.hypot(e.clientX - s.sx, e.clientY - s.sy) > 8) s.moved = true;
+            if (s.moved) setDrag({ x: clamp(e.clientX - SIZE / 2, 0, W - SIZE), y: clamp(e.clientY - SIZE / 2, 0, H - SIZE), over: e.clientY > H - 120 && Math.abs(e.clientX - W / 2) < 64 });
+          }}
+          onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)}
+          className={`fixed z-[150] rounded-full flex items-center justify-center bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 shadow-lg shadow-violet-900/50 ring-2 ring-white/20 ${drag ? 'scale-110' : 'active:scale-95'} transition-transform`}
+          style={{ left: cur.x, top: cur.y, width: SIZE, height: SIZE, touchAction: 'none' }}
+        >
+          {busy ? <RefreshCw size={22} className="text-white animate-spin" /> : <Sparkles size={24} className="text-white" />}
+        </button>
+      )}
+      {drag && (
+        <div data-kix-skip className={`fixed left-1/2 -translate-x-1/2 bottom-8 z-[151] w-14 h-14 rounded-full flex items-center justify-center border-2 transition-all ${drag.over ? 'bg-red-500/90 border-red-300 scale-125' : 'bg-gray-900/90 border-white/25'}`}>
+          <Trash2 size={22} className="text-white" />
+        </div>
+      )}
+      {note && <div data-kix-skip className="fixed left-1/2 -translate-x-1/2 bottom-24 z-[176] px-4 py-2 rounded-full bg-gray-900 border border-white/15 text-sm text-white shadow-xl">{note}</div>}
+      {shots && <KanAIModal messages={[]} me={me} other={me} chatKey="global" screenShots={shots} onClose={() => setShots(null)} onUseReply={() => undefined} />}
+    </>,
+    document.body
+  );
+}
+
+function KixGlobalLayer({ me, goTab }: { me: User; goTab: (t: string) => void }) {
+  return <><KixFloatingAI me={me} /><KixGestureLayer uid={me.id} goTab={goTab} /></>;
+}
+
+// Draw a gesture on the board, choose what it does, and save it. Taps (like double-tap = like) are refused.
+function GestureBoard({ uid, edit, onClose }: { uid: string; edit: KixGesture | null; onClose: () => void }) {
+  const toBoard = (p: GPt): GPt => ({ x: p.x * 220 + 150, y: p.y * 220 + 150 });
+  const [pts, setPts] = useState<GPt[]>(() => (edit ? edit.pts.map(toBoard) : []));
+  const [norm, setNorm] = useState<GPt[] | null>(edit ? edit.pts : null);
+  const [name, setName] = useState(edit?.name ?? '');
+  const [action, setAction] = useState(edit?.action ?? 'ai');
+  const [effect, setEffect] = useState(edit?.effect ?? 'shape');
+  const [msg, setMsg] = useState('');
+  const cur = useRef<{ t0: number; pts: GPt[] } | null>(null);
+  const lastTap = useRef(0);
+  const rel = (e: React.PointerEvent): GPt => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); return { x: ((e.clientX - r.left) * 300) / r.width, y: ((e.clientY - r.top) * 300) / r.height }; };
+  const up = () => {
+    const c = cur.current; cur.current = null;
+    if (!c) return;
+    const len = gLen(c.pts);
+    const reject = (m: string) => { setPts([]); setNorm(null); setMsg(m); };
+    if (len < 14 && Date.now() - c.t0 < 350) {
+      const now = Date.now();
+      if (now - lastTap.current < 650) { lastTap.current = 0; reject('النقر مرتين متخصّص لزرّار الإعجاب، ارسم شكل تاني'); return; }
+      lastTap.current = now; reject('النقطة مش كفاية، ارسم خط أو شكل'); return;
+    }
+    if (len < 80) { reject('الرسمة قصيرة، كبّرها شوية'); return; }
+    const n = gNormalize(c.pts);
+    const dup = readGestures(uid).filter(g => g.id !== edit?.id).find(g => gDistBest(n, g.pts) < 0.13);
+    if (dup) { reject(`الرسمة دي شبه «${dup.name}»، ارسم حاجة مختلفة`); return; }
+    setPts(c.pts); setNorm(n); setMsg('');
+  };
+  const save = () => {
+    if (!norm) return;
+    const list = readGestures(uid);
+    const item: KixGesture = { id: edit?.id ?? 'g' + Date.now().toString(36), name: name.trim() || `إيماءة ${list.length + 1}`, pts: norm, action, effect };
+    writeGestures(uid, edit ? list.map(g => (g.id === edit.id ? item : g)) : [...list, item]);
+    onClose();
+  };
+  const chip = (on: boolean) => `px-3 py-1.5 rounded-full text-[12.5px] ring-1 transition active:scale-95 ${on ? 'bg-violet-600 ring-violet-400 text-white' : 'bg-white/[0.05] ring-white/10 text-gray-300'}`;
+  return (
+    <SheetShell title={edit ? 'تعديل الإيماءة' : 'إيماءة جديدة'} onClose={onClose}>
+      <div className="space-y-4 p-1">
+        <div
+          className="relative mx-auto w-full max-w-[300px] aspect-square rounded-3xl bg-gray-950 ring-1 ring-cyan-400/30 overflow-hidden"
+          style={{ touchAction: 'none' }}
+          onPointerDown={e => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); const p = rel(e); cur.current = { t0: Date.now(), pts: [p] }; setPts([p]); setNorm(null); setMsg(''); }}
+          onPointerMove={e => { const c = cur.current; if (!c) return; c.pts.push(rel(e)); setPts(c.pts.slice()); }}
+          onPointerUp={up} onPointerCancel={up}
+        >
+          <svg viewBox="0 0 300 300" className="absolute inset-0 w-full h-full">
+            <polyline points={gPath(pts, p => `${p.x},${p.y}`)} fill="none" stroke="#22d3ee" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 6px #8b5cf6)' }} />
+          </svg>
+          {pts.length === 0 && <div className="absolute inset-0 flex items-center justify-center text-sm text-gray-500 px-8 text-center">ارسم هنا بإصبعك (قلب، حرف، دايرة، أي شكل)</div>}
+        </div>
+        {msg && <p className="text-center text-sm text-amber-300">{msg}</p>}
+        <input value={name} onChange={e => setName(e.target.value)} placeholder="اسم الإيماءة (اختياري)" className="w-full px-4 py-3 bg-gray-800 border border-gray-700 rounded-xl text-white placeholder-gray-500" />
+        <div>
+          <div className="text-xs text-gray-400 mb-2">وظيفتها</div>
+          <div className="flex flex-wrap gap-2">{G_ACTIONS.map(a => <button key={a.id} onClick={() => setAction(a.id)} className={chip(action === a.id)}>{a.label}</button>)}</div>
+        </div>
+        <div>
+          <div className="text-xs text-gray-400 mb-2">الأنيميشن اللي يظهر</div>
+          <div className="flex flex-wrap gap-2">{G_EFFECTS.map(a => <button key={a.id} onClick={() => setEffect(a.id)} className={chip(effect === a.id)}>{a.label}</button>)}</div>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => { setPts([]); setNorm(null); setMsg(''); }} className="px-4 py-3 rounded-xl bg-white/[0.06] text-gray-200 text-sm active:scale-95">مسح</button>
+          <button onClick={save} disabled={!norm} className="flex-1 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-medium disabled:opacity-40 active:scale-95">حفظ</button>
+        </div>
+      </div>
+    </SheetShell>
+  );
+}
+
+function AnimationSettings({ uid }: { uid: string }) {
+  const [fabOn, setFabOn] = useState(() => kixGet(KIX_FAB_HIDDEN) !== '1');
+  const [gOn, setGOn] = useState(() => kixGet(KIX_GESTURES_ON) !== '0');
+  const [list, setList] = useState<KixGesture[]>(() => readGestures(uid));
+  const [board, setBoard] = useState<{ edit: KixGesture | null } | null>(null);
+  useEffect(() => {
+    const h = () => setList(readGestures(uid));
+    window.addEventListener('kix-gestures-change', h);
+    return () => window.removeEventListener('kix-gestures-change', h);
+  }, [uid]);
+  const label = (arr: { id: string; label: string }[], id: string) => arr.find(x => x.id === id)?.label ?? id;
+  return (
+    <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-5">
+      <div className="flex items-center gap-2 text-white font-semibold"><Wand2 size={18} className="text-cyan-300" /> الأنيميشن</div>
+      <div className="flex items-center gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-semibold text-white">أيقونة KIX AI</div>
+          <p className="text-xs text-gray-400 mt-0.5">تظهر في كل شاشة، اسحبها لأي مكان أو لسلة الإخفاء. بتشوف شاشتك وتجاوب على اللي قدامك.</p>
+        </div>
+        <Switch on={fabOn} label="kix ai icon" onChange={() => { const v = !fabOn; setFabOn(v); kixSet(KIX_FAB_HIDDEN, v ? '0' : '1'); window.dispatchEvent(new Event('kix-fab-change')); }} />
+      </div>
+      <div className="flex items-center gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-semibold text-white">الإيماءات</div>
+          <p className="text-xs text-gray-400 mt-0.5">ارسم الشكل بإصبعين في أي مكان (أو Alt + السحب بالماوس) فتتنفّذ وظيفته.</p>
+        </div>
+        <Switch on={gOn} label="gestures" onChange={() => { const v = !gOn; setGOn(v); kixSet(KIX_GESTURES_ON, v ? '1' : '0'); }} />
+      </div>
+      <button onClick={() => setBoard({ edit: null })} className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-medium flex items-center justify-center gap-2 active:scale-[0.98]"><Plus size={18} /> ارسم إيماءة جديدة</button>
+      {list.length > 0 && (
+        <div className="space-y-2">
+          {list.map(g => (
+            <div key={g.id} className="flex items-center gap-3 p-3 rounded-2xl bg-white/[0.04] ring-1 ring-white/10">
+              <svg viewBox="-4 -4 48 48" className="w-11 h-11 shrink-0 rounded-xl bg-gray-950"><polyline points={gPath(g.pts, p => `${(p.x + 0.5) * 40},${(p.y + 0.5) * 40}`)} fill="none" stroke="#22d3ee" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-semibold text-white truncate">{g.name}</div>
+                <div className="text-xs text-gray-400 truncate">{label(G_ACTIONS, g.action)} · {label(G_EFFECTS, g.effect)}</div>
+              </div>
+              <button onClick={() => setBoard({ edit: g })} aria-label="تعديل" className="w-9 h-9 rounded-full flex items-center justify-center text-gray-300 hover:bg-white/10 active:scale-90"><Pencil size={16} /></button>
+              <button onClick={() => writeGestures(uid, readGestures(uid).filter(x => x.id !== g.id))} aria-label="حذف" className="w-9 h-9 rounded-full flex items-center justify-center text-red-300 hover:bg-white/10 active:scale-90"><Trash2 size={16} /></button>
+            </div>
+          ))}
+        </div>
+      )}
+      {board && <GestureBoard uid={uid} edit={board.edit} onClose={() => setBoard(null)} />}
+    </div>
   );
 }
 
@@ -2825,6 +3471,14 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Reacting / opening a message's actions must not close the keyboard: if the input had focus when they opened, take it back whenever it is dropped with nothing else focused.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || (!reactingTo && !activeMsgId) || document.activeElement !== el) return;
+    const back = (e: FocusEvent) => { if (!e.relatedTarget) window.setTimeout(() => el.focus({ preventScroll: true }), 0); };
+    el.addEventListener('focusout', back);
+    return () => el.removeEventListener('focusout', back);
+  }, [reactingTo, activeMsgId]);
   const fileRef = useRef<HTMLInputElement>(null);
   const memberIds = group.members.map(m => m.userId);
   const others = memberIds.filter(id => id !== currentUser.id);
@@ -2982,6 +3636,16 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
 
   // ---- chess in groups: an open invite, the first member to accept plays the inviter; the others watch ----
   const [showGames, setShowGames] = useState(false);
+  // The store gives way to the emoji panel / + menu, and on a phone to the keyboard.
+  useEffect(() => { if (emojiOpen || toolsOpen) setShowGames(false); }, [emojiOpen, toolsOpen]);
+  useEffect(() => {
+    if (!showGames) return;
+    const el = inputRef.current;
+    if (!el) return;
+    const h = () => { if (window.matchMedia('(max-width: 767px)').matches) setShowGames(false); };
+    el.addEventListener('focus', h);
+    return () => el.removeEventListener('focus', h);
+  }, [showGames]);
   const [openGid, setOpenGid] = useState<string | null>(null);
   const games = useMemo(() => collectGames(group.messages, currentUser.id, '', true), [group.messages, currentUser.id]);
   const openGame = games.find(x => x.g === openGid) ?? null;
@@ -3015,7 +3679,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
 
   return (
     <div className="fixed left-0 right-0 z-[70] flex justify-center bg-gray-950" style={{ top: vp.top, height: vp.height }}>
-      <div className="flex flex-col h-full w-full bg-gray-950">
+      <div className="flex flex-col h-full w-full min-w-0 bg-gray-950">
         <div className="flex items-center gap-3 px-3 py-3 bg-gray-900 border-b border-gray-800 relative z-10">
           <button onClick={onBack} className="p-2 hover:bg-gray-800 rounded-full transition-colors" aria-label="رجوع"><ChevronRight size={20} /></button>
           <button onClick={() => setInfoOpen(true)} className="flex items-center gap-3 flex-1 min-w-0 text-right">
@@ -3150,7 +3814,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                     />
                   )}
                   {active && (
-                    <div data-msg-ui className={`${ACT_BAR} ${mine ? 'flex-row-reverse' : ''}`} onClick={e => e.stopPropagation()} onMouseDown={keepKb}>
+                    <div data-msg-ui className={`${ACT_BAR} ${mine ? 'flex-row-reverse' : ''}`} onClick={e => e.stopPropagation()} onPointerDown={keepKb} onMouseDown={keepKb}>
                       <button onClick={() => setReactingTo(p => (p === m.id ? null : m.id))} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Smile size={18} /> تفاعل</button>
                       <button onClick={() => { setReplyingTo(m); setActiveMsgId(null); inputRef.current?.focus(); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Reply size={18} /> رد</button>
                       {isStickerName(m.media?.name) && m.media && <SaveStickerBtn url={m.media.url} onDone={() => setActiveMsgId(null)} />}
@@ -3214,7 +3878,6 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
             )}
             <AnimatePresence>
               {pollOpen && <PollComposer onClose={() => setPollOpen(false)} onSend={(q, o) => { setPollOpen(false); void send({ text: POLL_TAG + JSON.stringify({ q, o }) }); }} />}
-              {showGames && <GamePicker onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}
               {openGame && (openGame.inviter === currentUser.id || openGame.invitee === currentUser.id) && <ChessGame game={openGame} games={games} meId={currentUser.id} me={currentUser} other={gameOpp(openGame)} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={[]} onChat={t => void send({ text: t })} />}
             </AnimatePresence>
             {queue.length > 0 && <QueueChip count={queue.length} onClear={() => setQueue([])} />}
@@ -3249,7 +3912,8 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                 </motion.button>
               )}
             </div>
-          <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
           {emojiOpen && <EmojiPicker docked onPick={em => setText(t => t + em)} onClose={() => setEmojiOpen(false)} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
           </div>
@@ -3276,6 +3940,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
         )}
         {infoOpen && <GroupInfoSheet group={group} users={users} me={currentUser} reload={reload} onClose={() => setInfoOpen(false)} onLeft={() => { setInfoOpen(false); void reload(); onBack(); }} />}
       </div>
+    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
     </div>
   );
 }
@@ -4205,6 +4870,170 @@ function paintStoryFx(ctx: CanvasRenderingContext2D, W: number, H: number, fx: S
   if (fx.gr) { const pat = ctx.createPattern(getGrain(), 'repeat'); if (pat) blend('overlay', Math.min(1, fx.gr * 5), pat); }
   if (fx.v) { const r = Math.hypot(W, H) / 2; const g = ctx.createRadialGradient(W / 2, H / 2, r * 0.45, W / 2, H / 2, r); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${fx.v})`); blend('source-over', 1, g); }
 }
+// ============ Face filters: Google MediaPipe Face Landmarker (runs on the phone, nothing is sent to a server) ============
+type FaceLm = { x: number; y: number }[];
+type FaceDetector = { detect: (img: HTMLCanvasElement) => { faceLandmarks: FaceLm[] } };
+let faceDetPromise: Promise<FaceDetector> | null = null;
+function loadFaceDetector(): Promise<FaceDetector> {
+  if (!faceDetPromise) {
+    faceDetPromise = (async () => {
+      const V = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+      const mod = await import(/* @vite-ignore */ `${V}/vision_bundle.mjs`);
+      const fileset = await mod.FilesetResolver.forVisionTasks(`${V}/wasm`);
+      return await mod.FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task' },
+        runningMode: 'IMAGE', numFaces: 5,
+      }) as FaceDetector;
+    })().catch(e => { faceDetPromise = null; throw e; });
+  }
+  return faceDetPromise;
+}
+const FACE_FX: { id: string; n: string; e: string }[] = [
+  { id: 'glasses', n: 'نظارة', e: '🕶️' }, { id: 'crown', n: 'تاج', e: '👑' }, { id: 'hearts', n: 'عيون قلوب', e: '😍' },
+  { id: 'dog', n: 'كلب', e: '🐶' }, { id: 'cat', n: 'قطة', e: '🐱' }, { id: 'clown', n: 'مهرج', e: '🤡' },
+  { id: 'blush', n: 'خدود', e: '💗' }, { id: 'sparkle', n: 'لمعة', e: '✨' }, { id: 'mask', n: 'كمامة', e: '😷' }, { id: 'fire', n: 'نار', e: '🔥' },
+];
+function drawFaceFx(ctx: CanvasRenderingContext2D, W: number, H: number, faces: FaceLm[], id: string) {
+  for (const lm of faces) {
+    const P = (i: number) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const mid = (a: number, b: number) => { const p = P(a), q = P(b); return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }; };
+    const cl = P(234), cr = P(454), eR = P(33), eL = P(263);
+    const s = Math.hypot(cr.x - cl.x, cr.y - cl.y); // face width
+    const roll = Math.atan2(eL.y - eR.y, eL.x - eR.x);
+    const eyeR = mid(33, 133), eyeL = mid(263, 362), eyes = mid(33, 263);
+    const emoji = (e: string, c: { x: number; y: number }, size: number) => {
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(roll); ctx.font = `${size}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(e, 0, 0); ctx.restore();
+    };
+    const up = (c: { x: number; y: number }, d: number) => ({ x: c.x + Math.sin(roll) * d, y: c.y - Math.cos(roll) * d }); // "above the head" follows the tilt
+    const ellipse = (c: { x: number; y: number }, rx: number, ry: number, rot: number, fill: string) => { ctx.save(); ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, rot, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); ctx.restore(); };
+    const tri = (a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }, fill: string) => { ctx.save(); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.restore(); };
+    const nose = P(1);
+    if (id === 'glasses') emoji('🕶️', eyes, s * 1.1);
+    else if (id === 'crown') emoji('👑', up(P(10), s * 0.28), s * 0.85);
+    else if (id === 'hearts') { emoji('❤️', eyeR, s * 0.3); emoji('❤️', eyeL, s * 0.3); }
+    else if (id === 'dog') {
+      const a = P(103), b = P(332);
+      ellipse(up(a, s * 0.12), s * 0.12, s * 0.26, roll - 0.5, '#8b5a2b'); ellipse(up(b, s * 0.12), s * 0.12, s * 0.26, roll + 0.5, '#8b5a2b');
+      ellipse(nose, s * 0.09, s * 0.065, roll, '#111827'); ellipse(P(14), s * 0.07, s * 0.11, roll, '#f472b6');
+    } else if (id === 'cat') {
+      const a = P(103), b = P(332), u = (c: { x: number; y: number }, d: number) => up(c, d);
+      tri({ x: a.x - s * 0.1, y: a.y }, u(a, s * 0.42), { x: a.x + s * 0.16, y: a.y + s * 0.02 }, '#f59e0b'); tri({ x: b.x + s * 0.1, y: b.y }, u(b, s * 0.42), { x: b.x - s * 0.16, y: b.y + s * 0.02 }, '#f59e0b');
+      ellipse(nose, s * 0.05, s * 0.035, roll, '#f472b6');
+      ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = Math.max(2, s * 0.012);
+      for (const [from, dir] of [[P(205), -1], [P(425), 1]] as const) for (const dy of [-0.05, 0.02, 0.09]) { ctx.beginPath(); ctx.moveTo(from.x, from.y + s * dy * 0.4); ctx.lineTo(from.x + dir * s * 0.45, from.y + s * dy); ctx.stroke(); }
+      ctx.restore();
+    } else if (id === 'clown') {
+      ellipse(nose, s * 0.1, s * 0.1, 0, '#ef4444'); ellipse(P(50), s * 0.07, s * 0.07, 0, 'rgba(239,68,68,.55)'); ellipse(P(280), s * 0.07, s * 0.07, 0, 'rgba(239,68,68,.55)');
+      emoji('🎈', up(P(10), s * 0.3), s * 0.35);
+    } else if (id === 'blush') {
+      for (const c of [P(50), P(280)]) { const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, s * 0.2); g.addColorStop(0, 'rgba(244,63,94,.55)'); g.addColorStop(1, 'rgba(244,63,94,0)'); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c.x, c.y, s * 0.2, 0, Math.PI * 2); ctx.fill(); }
+    } else if (id === 'sparkle') {
+      emoji('✨', up(P(10), s * 0.15), s * 0.3); emoji('✨', cl, s * 0.25); emoji('✨', cr, s * 0.25); emoji('✨', eyeR, s * 0.15); emoji('✨', eyeL, s * 0.15);
+    } else if (id === 'mask') {
+      ctx.save(); ctx.beginPath(); const t = P(6), a = P(234), b = P(454);
+      ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(t.x, t.y - s * 0.02, b.x, b.y); ctx.lineTo(P(365).x, P(365).y); ctx.lineTo(P(152).x, P(152).y + s * 0.03); ctx.lineTo(P(136).x, P(136).y); ctx.closePath();
+      ctx.fillStyle = 'rgba(186,230,253,.95)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = Math.max(2, s * 0.015); ctx.stroke(); ctx.restore();
+    } else if (id === 'fire') { emoji('🔥', up(P(10), s * 0.25), s * 0.55); emoji('🔥', up(P(103), s * 0.1), s * 0.3); emoji('🔥', up(P(332), s * 0.1), s * 0.3); }
+  }
+}
+// Returns a copy of the photo with the effect drawn on every detected face. Throws 'noface' when nobody is found.
+async function bakeFaceFx(f: File, id: string): Promise<File> {
+  const bmp = await createImageBitmap(f);
+  const sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  const ctx = c.getContext('2d'); if (!ctx) throw new Error('canvas');
+  ctx.drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
+  const det = await loadFaceDetector();
+  const faces = det.detect(c).faceLandmarks;
+  if (!faces.length) throw new Error('noface');
+  drawFaceFx(ctx, c.width, c.height, faces, id);
+  const blob = await new Promise<Blob | null>(r => c.toBlob(r, 'image/jpeg', 0.92));
+  if (!blob) throw new Error('blob');
+  return new File([blob], `story-face-${id}.jpg`, { type: 'image/jpeg' });
+}
+// ---- the same two platforms for VIDEO ----
+let faceVidPromise: Promise<{ detectForVideo: (v: HTMLVideoElement, ts: number) => { faceLandmarks: FaceLm[] } }> | null = null;
+function loadFaceDetectorVideo() {
+  if (!faceVidPromise) {
+    faceVidPromise = (async () => {
+      const V = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+      const mod = await import(/* @vite-ignore */ `${V}/vision_bundle.mjs`);
+      const fileset = await mod.FilesetResolver.forVisionTasks(`${V}/wasm`);
+      return await mod.FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task' },
+        runningMode: 'VIDEO', numFaces: 3,
+      });
+    })().catch(e => { faceVidPromise = null; throw e; });
+  }
+  return faceVidPromise;
+}
+// Plays the clip once into a canvas, draws the effect on the faces MediaPipe tracks, and records it back (high bitrate, original size up to 1080p, sound kept).
+async function bakeFaceFxVideo(f: File, id: string, onPct: (p: number) => void): Promise<File> {
+  const det = await loadFaceDetectorVideo();
+  const url = URL.createObjectURL(f);
+  const v = document.createElement('video');
+  v.src = url; v.playsInline = true; v.preload = 'auto';
+  let ac: AudioContext | null = null;
+  try {
+    await new Promise<void>((res, rej) => { v.onloadedmetadata = () => res(); v.onerror = () => rej(new Error('decode')); });
+    if (!v.videoWidth) throw new Error('decode');
+    if (v.duration > 90) throw new Error('long');
+    const k = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight));
+    const W = Math.round((v.videoWidth * k) / 2) * 2, H = Math.round((v.videoHeight * k) / 2) * 2;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d'); if (!ctx) throw new Error('canvas');
+    const out = c.captureStream(30);
+    try { ac = new AudioContext(); const src = ac.createMediaElementSource(v); const dest = ac.createMediaStreamDestination(); src.connect(dest); dest.stream.getAudioTracks().forEach(t => out.addTrack(t)); await ac.resume(); } catch { /* no sound track: video only */ }
+    const mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m)) ?? '';
+    const rec = new MediaRecorder(out, { mimeType: mime || undefined, videoBitsPerSecond: 14_000_000, audioBitsPerSecond: 192_000 });
+    const chunks: Blob[] = [];
+    rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    const stopped = new Promise<void>(res => { rec.onstop = () => res(); });
+    const ended = new Promise<void>(res => { v.onended = () => res(); });
+    let faces: FaceLm[] = []; let n = 0; let halt = false;
+    const rvfc = (v as unknown as { requestVideoFrameCallback?: (cb: () => void) => void }).requestVideoFrameCallback?.bind(v);
+    const tick = () => {
+      if (halt) return;
+      ctx.drawImage(v, 0, 0, W, H);
+      if (n++ % 2 === 0) { try { faces = det.detectForVideo(v, performance.now()).faceLandmarks; } catch { /* keep the last faces */ } }
+      if (faces.length) drawFaceFx(ctx, W, H, faces, id);
+      onPct(Math.min(99, Math.round((v.currentTime / Math.max(0.1, v.duration)) * 100)));
+      if (rvfc) rvfc(tick); else requestAnimationFrame(tick);
+    };
+    rec.start(1000);
+    try { v.muted = false; await v.play(); } catch { v.muted = true; await v.play(); }
+    tick();
+    await ended; halt = true;
+    await new Promise(r => setTimeout(r, 200));
+    rec.stop(); await stopped;
+    const type = (mime.split(';')[0] || 'video/webm');
+    return new File([new Blob(chunks, { type })], `story-face-${id}.${type.includes('mp4') ? 'mp4' : 'webm'}`, { type });
+  } finally { v.pause(); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); void ac?.close().catch(() => undefined); }
+}
+// Colour looks for video: the clip goes to Cloudinary (signed by the cloudinary-video function), comes back with the look, then the temporary copy is deleted.
+const VIDEO_LOOK_IDS = ['bw', 'sepia', 'vivid', 'warm', 'cool', 'fade', 'cartoon', 'vignette', 'noir', 'vintage'];
+async function cloudVideoLook(f: File, id: string, onStage: (s: 'up' | 'proc') => void): Promise<File> {
+  if (f.size > 95 * 1024 * 1024) throw new Error('big');
+  onStage('up');
+  const { data: sg, error: e1 } = await supabase.functions.invoke('cloudinary-video', { body: { action: 'sign' } });
+  const s = sg as { cloud?: string; api_key?: string; timestamp?: string; signature?: string; public_id?: string } | null;
+  if (e1 || !s?.cloud || !s.api_key || !s.timestamp || !s.signature || !s.public_id) throw new Error('cloud');
+  try {
+    const fd = new FormData();
+    fd.append('file', f); fd.append('api_key', s.api_key); fd.append('timestamp', s.timestamp); fd.append('public_id', s.public_id); fd.append('signature', s.signature);
+    const up = await fetch(`https://api.cloudinary.com/v1_1/${s.cloud}/video/upload`, { method: 'POST', body: fd });
+    if (!up.ok) throw new Error('upload');
+    const { data: u } = await supabase.functions.invoke('cloudinary-video', { body: { action: 'url', public_id: s.public_id, filter: id } });
+    const url = (u as { url?: string } | null)?.url;
+    if (!url) throw new Error('cloud');
+    onStage('proc');
+    for (let i = 0; i < 45; i++) { // Cloudinary renders the look on the first request: poll until it is ready
+      try { const r = await fetch(url); if (r.ok) { const blob = await r.blob(); if (blob.size > 1000) return new File([blob], `story-${id}.mp4`, { type: 'video/mp4' }); } } catch { /* retry */ }
+      await new Promise(res => setTimeout(res, 3000));
+    }
+    throw new Error('timeout');
+  } finally { void supabase.functions.invoke('cloudinary-video', { body: { action: 'destroy', public_id: s.public_id } }); }
+}
 const bakeFilter = async (f: File, css: string, fxIdx = 0, k = 1): Promise<File | null> => {
   try {
     const bmp = await createImageBitmap(f);
@@ -4725,7 +5554,8 @@ function StoryComposer({ file, currentUser, users, onClose, onDone, sharedPostId
   const [fk, setFk] = useState(100); // filter strength (photos)
   const [fltName, setFltName] = useState('');
   // Photos: colour looks from Cloudinary (server side). `cl` holds the filtered photo that replaces the original when publishing.
-  const [cl, setCl] = useState<{ id: string; file: File; url: string } | null>(null);
+  const [cl, setCl] = useState<{ id: string; file: File; url: string; base?: File } | null>(null);
+  const [faceBusy, setFaceBusy] = useState('');
   const [clBusy, setClBusy] = useState('');
   const [clErr, setClErr] = useState('');
   useEffect(() => () => { if (cl) URL.revokeObjectURL(cl.url); }, [cl]);
@@ -4745,6 +5575,41 @@ function StoryComposer({ file, currentUser, users, onClose, onDone, sharedPostId
       setFlt(0); setFk(100);
       setCl({ id, file: f, url: URL.createObjectURL(f) });
     } catch (e) { console.error(e); setClErr('تعذّر تطبيق الفلتر، جرّب تاني'); } finally { setClBusy(''); }
+  };
+  // Face filters: the effect is drawn on the faces MediaPipe finds, on top of the current colour look (or the original photo).
+  const applyFace = async (id: string) => {
+    if (clBusy || faceBusy) return;
+    setClErr('');
+    if (!id) { setCl(null); return; }
+    setFaceBusy(id);
+    try {
+      const base = cl?.base ?? (cl && !cl.id.startsWith('face:') ? cl.file : file);
+      const f = await bakeFaceFx(await shrinkImageFile(base), id);
+      setFlt(0); setFk(100);
+      setCl({ id: `face:${id}`, file: f, url: URL.createObjectURL(f), base });
+    } catch (e) { console.error(e); setClErr((e as Error).message === 'noface' ? 'مش لاقي وش في الصورة دي' : 'تعذّر تحميل فلتر الوش، اتأكد من النت وجرّب تاني'); } finally { setFaceBusy(''); }
+  };
+  // Video: the same face effects and colour looks, applied to the clip itself (the result replaces the original when publishing).
+  const [vBusy, setVBusy] = useState<{ id: string; pct: number; note: string } | null>(null);
+  const applyVideo = async (kind: 'face' | 'cloud', id: string) => {
+    if (vBusy || clBusy || faceBusy) return;
+    setClErr('');
+    if (!id) { setCl(null); return; }
+    const tag = kind === 'face' ? 'vface' : 'vcloud';
+    const same = !!cl && cl.id.startsWith(`${tag}:`);
+    const input = same ? (cl?.base ?? file) : (cl?.file ?? file);
+    setVBusy({ id: `${tag}:${id}`, pct: 0, note: '' });
+    try {
+      const out = kind === 'face'
+        ? await bakeFaceFxVideo(input, id, pct => setVBusy(b => (b ? { ...b, pct } : b)))
+        : await cloudVideoLook(input, id, st => setVBusy(b => (b ? { ...b, note: st === 'up' ? 'رفع' : 'معالجة' } : b)));
+      setFlt(0); setFk(100);
+      setCl({ id: `${tag}:${id}`, file: out, url: URL.createObjectURL(out), base: input });
+    } catch (e) {
+      console.error(e);
+      const m = (e as Error).message;
+      setClErr(m === 'long' ? 'فلاتر الوش للفيديو لحد 90 ثانية' : m === 'big' ? 'فلاتر الألوان للفيديو لحد 95 ميجا' : m === 'decode' ? 'الفيديو ده مش بيتقري على جهازك' : m === 'timeout' ? 'المعالجة أخدت وقت طويل، جرّب فيديو أقصر' : 'تعذّر تطبيق الفلتر، اتأكد من النت وجرّب تاني');
+    } finally { setVBusy(null); }
   };
   const swipeX = useRef(0);
   const pickFlt = (i: number) => { const n = (i + STORY_FILTERS.length) % STORY_FILTERS.length; setFlt(n); setFk(100); setFltName(STORY_FILTERS[n].n); window.setTimeout(() => setFltName(''), 900); };
@@ -5008,7 +5873,7 @@ function StoryComposer({ file, currentUser, users, onClose, onDone, sharedPostId
       <div className="relative flex-1 min-h-0 flex items-center justify-center">
         <div style={{ background: isVideo ? undefined : bgc }} className="relative h-full w-full sm:w-auto sm:max-w-full sm:aspect-[9/16] bg-black sm:rounded-[32px] overflow-hidden sm:ring-2 ring-violet-400/40 sm:shadow-[0_0_60px_-10px_rgba(139,92,246,0.6)] flex items-center justify-center">
           {isVideo
-            ? (previewUrl ? <video key={previewUrl} src={previewUrl} className="w-full h-full object-contain" style={{ filter: STORY_FILTERS[flt].f }} controls playsInline muted loop autoPlay preload="auto" onError={() => setPreviewFailed(true)} /> : null)
+            ? (previewUrl ? <video key={cl?.url ?? previewUrl} src={cl?.url ?? previewUrl} className="w-full h-full object-contain" style={{ filter: STORY_FILTERS[flt].f }} controls playsInline muted loop autoPlay preload="auto" onError={() => setPreviewFailed(true)} /> : null)
             : <>{blurBg && previewUrl && <img decoding="async" src={previewUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-cover scale-125 blur-3xl opacity-90 pointer-events-none" />}{previewUrl && <img decoding="async" key={cl?.url ?? previewUrl} src={cl?.url ?? previewUrl} alt="" draggable={false} style={{ filter: fk >= 100 ? STORY_FILTERS[flt].f : undefined, transform: `translate(${off.x}%, ${off.y}%) rotate(${rot}deg) scale(${zoom})` }} onError={() => { if (fbTried.current >= 2) { setPreviewFailed(true); return; } const step = ++fbTried.current; if (step === 1) { const r = new FileReader(); r.onload = () => { if (typeof r.result === 'string') setPreviewUrl(r.result); else setPreviewFailed(true); }; r.onerror = () => setPreviewFailed(true); r.readAsDataURL(file); } else { void normalizePickedMedia(file).then(nf => setPreviewUrl(URL.createObjectURL(nf))).catch(() => setPreviewFailed(true)); } }} className="relative w-full h-full object-contain select-none pointer-events-none" />}{fk < 100 && flt > 0 && <img decoding="async" src={previewUrl} alt="" draggable={false} style={{ filter: STORY_FILTERS[flt].f, opacity: fk / 100, transform: `translate(${off.x}%, ${off.y}%) rotate(${rot}deg) scale(${zoom})` }} className="absolute inset-0 w-full h-full object-contain select-none pointer-events-none" />}</>}
           {previewFailed && <div className="absolute inset-0 z-[6] flex flex-col items-center justify-center gap-2 px-8 text-center text-white"><span className="text-sm font-bold">تعذّر عرض هذا الملف على جهازك</span><span className="text-xs text-white/70">جرّب صورة أخرى أو خد لقطة شاشة للصورة واختارها</span></div>}
           {!isVideo && tool !== 'draw' && <div className="absolute inset-0 z-[4] touch-none cursor-grab"
@@ -5103,6 +5968,21 @@ function StoryComposer({ file, currentUser, users, onClose, onDone, sharedPostId
         {false && tool === 'filter' && flt > 0 && !isVideo && <div className="flex items-center gap-3 px-1 mb-2"><span className="text-white/80 text-xs shrink-0">الشدة</span><input type="range" min={10} max={100} value={fk} onChange={e => setFk(Number(e.target.value))} className="flex-1 accent-white" aria-label="شدة الفلتر" /><span className="w-10 text-center text-white text-xs tabular-nums" dir="ltr">{fk}%</span></div>}
         {tool === 'filter' && !isVideo && <div className="mb-1">
           {clErr && <div className="text-red-300 text-xs mb-2 px-1">{clErr}</div>}
+          <div className="text-white/70 text-[11px] font-semibold mb-1.5 px-1">😎 فلاتر الوش</div>
+          <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-2.5 mb-2 border-b border-white/10">
+            {FACE_FX.map(x => {
+              const on = cl?.id === `face:${x.id}`;
+              return (
+                <button key={x.id} onClick={() => void applyFace(on ? '' : x.id)} disabled={!!faceBusy || !!clBusy} className="shrink-0 flex flex-col items-center gap-1 active:scale-95 transition-transform disabled:opacity-70">
+                  <span className={`relative flex items-center justify-center w-[58px] h-[58px] rounded-full bg-white/10 text-2xl transition-all ${on ? 'ring-2 ring-white shadow-lg shadow-violet-500/40' : 'ring-1 ring-white/10'}`}>
+                    {faceBusy === x.id ? <span className="w-6 h-6 rounded-full border-2 border-white/40 border-t-white animate-spin" /> : x.e}
+                  </span>
+                  <span className={`text-[10.5px] ${on ? 'text-white font-bold' : 'text-white/65'}`}>{x.n}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="text-white/70 text-[11px] font-semibold mb-1.5 px-1">🎨 فلاتر الألوان</div>
           <div className="grid grid-rows-2 grid-flow-col auto-cols-[68px] gap-x-2.5 gap-y-2 overflow-x-auto no-scrollbar pb-1">
             {[{ id: '', l: 'بدون', g: 'linear-gradient(135deg,#374151,#6b7280)' }, ...CLOUD_LOOKS].map(x => {
               const on = (cl?.id ?? '') === x.id;
@@ -5118,8 +5998,38 @@ function StoryComposer({ file, currentUser, users, onClose, onDone, sharedPostId
           </div>
         </div>}
         {tool === 'filter' && isVideo && <div className="mb-1">
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar mb-2.5 -mx-1 px-1">{STORY_FILTER_CATS.map(c => <button key={c.id} onClick={() => setFcat(c.id)} className={`shrink-0 px-3.5 h-8 rounded-full text-xs font-semibold transition-all active:scale-95 ${fcat === c.id ? 'bg-white text-black shadow' : 'bg-white/10 text-white/80 ring-1 ring-white/10'}`}>{c.l}<span className={`ms-1.5 text-[10px] ${fcat === c.id ? 'text-black/50' : 'text-white/40'}`}>{c.list.length - 1}</span></button>)}</div>
-          <div key={fcat} className="grid grid-rows-2 grid-flow-col auto-cols-[68px] gap-x-2.5 gap-y-2 overflow-x-auto no-scrollbar pb-1 ky-fade">{(STORY_FILTER_CATS.find(c => c.id === fcat) ?? STORY_FILTER_CATS[0]).list.map(i => ({ f: STORY_FILTERS[i], i })).map(({ f, i }) => <button key={f.n} onClick={() => pickFlt(i)} className="flex flex-col items-center gap-1 active:scale-95 transition-transform"><span className={`relative block w-[68px] h-[68px] rounded-2xl overflow-hidden isolate transition-all ${flt === i ? 'ring-2 ring-white shadow-lg shadow-violet-500/40' : 'ring-1 ring-white/10 opacity-90'}`}>{isVideo ? <video src={`${previewUrl}#t=0.1`} preload="metadata" muted playsInline style={{ filter: f.f }} className="w-full h-full object-cover pointer-events-none" /> : <img decoding="async" src={previewUrl} alt="" loading="lazy" style={{ filter: f.f }} className="w-full h-full object-cover" />}<FilterFx i={i} />{flt === i && <span className="absolute bottom-1 end-1 z-[5] w-4 h-4 rounded-full bg-white text-black text-[10px] font-black flex items-center justify-center">✓</span>}</span><span className={`w-full truncate text-center text-[10.5px] ${flt === i ? 'text-white font-bold' : 'text-white/65'}`}>{f.n}</span></button>)}</div>
+          {clErr && <div className="text-red-300 text-xs mb-2 px-1">{clErr}</div>}
+          {vBusy && <div className="text-cyan-200 text-xs mb-2 px-1">{vBusy.id.startsWith('vface') ? `جارٍ تطبيق الفلتر على الفيديو… ${vBusy.pct}%` : vBusy.note === 'رفع' ? 'جارٍ رفع الفيديو للمعالجة…' : 'جارٍ تطبيق اللون…'}</div>}
+          <div className="text-white/70 text-[11px] font-semibold mb-1.5 px-1">😎 فلاتر الوش</div>
+          <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-2.5 mb-2 border-b border-white/10">
+            {FACE_FX.map(x => {
+              const on = cl?.id === `vface:${x.id}`;
+              const busy = vBusy?.id === `vface:${x.id}`;
+              return (
+                <button key={x.id} onClick={() => void applyVideo('face', on ? '' : x.id)} disabled={!!vBusy} className="shrink-0 flex flex-col items-center gap-1 active:scale-95 transition-transform disabled:opacity-70">
+                  <span className={`relative flex items-center justify-center w-[58px] h-[58px] rounded-full bg-white/10 text-2xl transition-all ${on ? 'ring-2 ring-white shadow-lg shadow-violet-500/40' : 'ring-1 ring-white/10'}`}>
+                    {busy ? <span className="text-[11px] font-bold text-white tabular-nums">{vBusy?.pct}%</span> : x.e}
+                  </span>
+                  <span className={`text-[10.5px] ${on ? 'text-white font-bold' : 'text-white/65'}`}>{x.n}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="text-white/70 text-[11px] font-semibold mb-1.5 px-1">🎨 فلاتر الألوان</div>
+          <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
+            {[{ id: '', l: 'بدون', g: 'linear-gradient(135deg,#374151,#6b7280)' }, ...CLOUD_LOOKS.filter(x => VIDEO_LOOK_IDS.includes(x.id))].map(x => {
+              const on = x.id ? cl?.id === `vcloud:${x.id}` : !cl;
+              const busy = vBusy?.id === `vcloud:${x.id}`;
+              return (
+                <button key={x.id || 'none'} onClick={() => void applyVideo('cloud', x.id)} disabled={!!vBusy} className="shrink-0 flex flex-col items-center gap-1 active:scale-95 transition-transform disabled:opacity-70">
+                  <span className={`relative flex items-center justify-center w-[68px] h-[68px] rounded-2xl overflow-hidden transition-all ${on ? 'ring-2 ring-white shadow-lg shadow-violet-500/40' : 'ring-1 ring-white/10 opacity-90'}`} style={{ background: x.g }}>
+                    {busy ? <span className="w-6 h-6 rounded-full border-2 border-white/40 border-t-white animate-spin" /> : on && x.id ? <span className="w-5 h-5 rounded-full bg-white text-black text-[11px] font-black flex items-center justify-center">✓</span> : null}
+                  </span>
+                  <span className={`w-[68px] truncate text-center text-[10.5px] ${on ? 'text-white font-bold' : 'text-white/65'}`}>{x.l}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>}
         {tool === 'frame' && !isVideo && <div className="space-y-2.5 mb-1">
           <button onClick={() => setBlurBg(b => !b)} className={`w-full py-2 rounded-full text-sm font-semibold flex items-center justify-center gap-2 active:scale-[0.98] ${blurBg ? 'bg-white text-black' : 'bg-white/10 text-white'}`}>🌫️ خلفية ضبابية من نفس الصورة {blurBg ? '✓' : ''}</button>
@@ -6039,7 +6949,7 @@ function ReactionSheet({ current, onPick }: { current?: string; onPick: (emoji: 
     return () => window.clearTimeout(tm);
   }, [more]);
   return (
-    <div ref={ref} data-msg-ui dir={DIR} onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()} onMouseDown={e => e.preventDefault()} onContextMenu={e => e.preventDefault()} className="kan-pop mt-1.5 w-[min(21rem,80vw)] rounded-3xl bg-gray-900/95 backdrop-blur-xl ring-1 ring-white/15 shadow-xl shadow-black/50 overflow-hidden">
+    <div ref={ref} data-msg-ui dir={DIR} onClick={e => e.stopPropagation()} onPointerDown={e => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('input,textarea')) e.preventDefault(); }} onMouseDown={e => e.preventDefault()} onContextMenu={e => e.preventDefault()} className="kan-pop mt-1.5 w-[min(21rem,80vw)] rounded-3xl bg-gray-900/95 backdrop-blur-xl ring-1 ring-white/15 shadow-xl shadow-black/50 overflow-hidden">
       <div className="flex items-center gap-1 p-1.5 overflow-x-auto no-scrollbar">
         <button onClick={() => setMore(m => !m)} aria-label="كل الإيموجي" className={`shrink-0 w-11 h-11 rounded-full flex items-center justify-center active:scale-90 transition-all ${more ? 'bg-white text-black rotate-45' : 'bg-white/12 text-white'}`}><Plus size={22} /></button>
         {QUICK_REACTIONS.map(e => (
@@ -6155,6 +7065,20 @@ async function shrinkPhoto(file: File): Promise<File> {
   } catch { return file; }
 }
 
+// ============ Proactive upload: the file starts travelling the moment it is picked, so "publish" only has to finish what is already sent ============
+type PreUp = { ctl: AbortController; run: Promise<{ path: string; file: File; error: Error | null }> };
+const preUps = new WeakMap<Blob, PreUp>();
+function startPreUpload(src: File, userId: string) {
+  if (preUps.has(src) || !/^(image|video)\//.test(src.type)) return; // photos get compressed first; videos go up untouched (best quality)
+  const ctl = new AbortController();
+  const run = (async () => {
+    const f = await shrinkPhoto(src);
+    const path = kanPath(`${userId}/${crypto.randomUUID()}.${MEDIA_EXT[f.type] ?? safeExt(f.name)}`, f.size);
+    const { error } = await uploadWithProgress(POST_MEDIA_BUCKET, path, f, f.type || 'application/octet-stream', '31536000', undefined, ctl.signal);
+    return { path, file: f, error };
+  })().catch(e => ({ path: '', file: src, error: e instanceof Error ? e : new Error(String(e)) }));
+  preUps.set(src, { ctl, run });
+}
 // Grabs a frame of a video file to use as its cover (null when the browser cannot decode the file).
 function captureVideoFrame(file: File): Promise<Blob | null> {
   return new Promise(resolve => {
@@ -7767,15 +8691,17 @@ export default function App() {
           })()}
         </div>
       </nav>
+      <KixGlobalLayer me={currentUser} goTab={(tb: string) => goTab(tb as typeof activeTab)} />
     </div>
   );
 }
 
 // ============ Auth Screen ============
 // ============ Onboarding (right after sign-up): KIX letters drawing -> language -> hobbies ============
-type ObState = { step: 'intro' | 'lang' | 'hobbies' | 'vibe'; uid?: string };
+type ObState = { step: 'gender' | 'intro' | 'lang' | 'hobbies' | 'vibe'; uid?: string };
+const readGender = (uid: string): 'male' | 'female' | '' => { try { const g = localStorage.getItem(`kan_gender_${uid}`); return g === 'male' || g === 'female' ? g : ''; } catch { return ''; } };
 const OB_KEY = 'kan_onboard';
-const readOb = (): ObState | null => { try { const r = JSON.parse(localStorage.getItem(OB_KEY) ?? 'null') as ObState | null; return r && (r.step === 'intro' || r.step === 'lang' || r.step === 'hobbies' || r.step === 'vibe') ? r : null; } catch { return null; } };
+const readOb = (): ObState | null => { try { const r = JSON.parse(localStorage.getItem(OB_KEY) ?? 'null') as ObState | null; return r && (r.step === 'gender' || r.step === 'intro' || r.step === 'lang' || r.step === 'hobbies' || r.step === 'vibe') ? r : null; } catch { return null; } };
 const writeOb = (s: ObState | null) => { try { if (s) localStorage.setItem(OB_KEY, JSON.stringify(s)); else localStorage.removeItem(OB_KEY); } catch { /* ignore */ } };
 // What the person wants to feel here (asked once at sign-up). Used by the feed ranking to bring the right content and keep distressing posts away.
 const VIBES: { id: string; emoji: string; ar: string; en: string; kw: string[] }[] = [
@@ -7847,7 +8773,7 @@ function KixLettersDraw() {
   );
 }
 function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: () => void }) {
-  const [step, setStep] = useState<ObState['step']>(() => readOb()?.step ?? 'intro');
+  const [step, setStep] = useState<ObState['step']>(() => readOb()?.step ?? 'gender');
   const [pick, setPick] = useState<string>(LANG);
   const [langQ, setLangQ] = useState('');
   const [sel, setSel] = useState<string[]>([]);
@@ -7855,6 +8781,8 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
   const [draft, setDraft] = useState('');
   const [vibes, setVibes] = useState<string[]>([]);
   const [shield, setShield] = useState(true);
+  const [gender, setGender] = useState<'male' | 'female' | ''>(() => readGender(uid));
+  const pickGender = (g: 'male' | 'female') => { setGender(g); try { localStorage.setItem(`kan_gender_${uid}`, g); } catch { /* ignore */ } window.setTimeout(() => setStep('intro'), 380); };
   useEffect(() => { writeOb({ step, uid }); }, [step, uid]);
   useEffect(() => {
     if (step !== 'intro') return;
@@ -7887,6 +8815,19 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
     <div dir={DIR} className="fixed inset-0 z-[300] bg-gray-950 text-white flex flex-col overflow-hidden">
       <div aria-hidden className="absolute inset-0 pointer-events-none" style={{ background: 'radial-gradient(40rem 26rem at 50% 30%, rgba(124,58,237,0.28), transparent 62%), radial-gradient(28rem 20rem at 90% 90%, rgba(6,182,212,0.16), transparent 60%)' }} />
       <AnimatePresence mode="wait">
+        {step === 'gender' && (
+          <motion.div key="gender" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96 }} className="relative flex-1 flex flex-col items-center justify-center px-6">
+            <h2 className="text-2xl font-extrabold text-center">{LANG === 'ar' ? 'أنت ذكر ولا أنثى؟' : 'Are you male or female?'}</h2>
+            <div className="mt-8 grid grid-cols-2 gap-4 w-full max-w-sm">
+              {([['male', '👨', LANG === 'ar' ? 'ذكر' : 'Male'], ['female', '👩', LANG === 'ar' ? 'أنثى' : 'Female']] as const).map(([g, em, label]) => (
+                <motion.button key={g} whileTap={{ scale: 0.94 }} onClick={() => pickGender(g)}
+                  className={`flex flex-col items-center gap-2 py-8 rounded-3xl border-2 text-lg font-bold transition-colors ${gender === g ? 'bg-gradient-to-br from-violet-600/40 to-cyan-500/30 border-violet-400' : 'bg-gray-900 border-gray-800 text-gray-200'}`}>
+                  <span className="text-5xl">{em}</span>{label}
+                </motion.button>
+              ))}
+            </div>
+          </motion.div>
+        )}
         {step === 'intro' && (
           <motion.div key="intro" onClick={() => setStep('lang')} exit={{ opacity: 0, scale: 1.06 }} transition={{ duration: 0.4 }} className="relative flex-1 flex flex-col items-center justify-center px-6 cursor-pointer">
             {[0, 1, 2].map(i => (
@@ -8080,7 +9021,7 @@ function AuthScreen({ onRefresh, showLogin, setShowLogin }: {
         setError(signupErrorMessage(code));
         return;
       }
-      writeOb({ step: 'intro' }); // the app shows the KIX intro, language and hobbies right after the first sign-in
+      writeOb({ step: 'gender' }); // the app shows gender first, then the KIX intro, language and hobbies right after the first sign-in
       const { data, error: signInErr } = await supabase.auth.signInWithPassword({
         email: await usernameToEmail(uname),
         password,
@@ -9134,6 +10075,7 @@ function PostMenu({ post, author, currentUser, setPosts, saved, onToggleSave, da
 }) {
   const [open, setOpen] = useState(false);
   const [sheet, setSheet] = useState<'edit' | 'report' | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
   const mine = post.userId === currentUser.id;
   const hasAudio = !!post.music || post.media?.type === 'video';
   const pick = (fn: () => void) => () => { setOpen(false); fn(); };
@@ -9146,6 +10088,7 @@ function PostMenu({ post, author, currentUser, setPosts, saved, onToggleSave, da
       {open && createPortal(
         <div dir={DIR} {...swallowProps} className="fixed inset-0 z-[150] bg-black/50 flex items-end justify-center" onClick={e => { e.stopPropagation(); setOpen(false); }}>
           <div className="kan-theme-text w-full max-w-md bg-gray-900 rounded-t-2xl p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" onClick={swallow}>
+            {(post.media?.type === 'video' || post.media?.type === 'image') && <MenuRow icon={<Sparkles size={20} />} label="اسأل KIX عن ده" onClick={pick(() => setAiOpen(true))} />}
             {mine ? (
               <>
                 <MenuRow icon={<Pencil size={20} />} label="تعديل" onClick={pick(() => setSheet('edit'))} />
@@ -9161,6 +10104,7 @@ function PostMenu({ post, author, currentUser, setPosts, saved, onToggleSave, da
         </div>,
         document.body,
       )}
+      {aiOpen && post.media && <KanAIModal messages={[]} me={currentUser} other={author} chatKey={`post_${post.id}`} postCtx={{ id: post.id, kind: post.media.type === 'video' ? 'video' : 'image', url: post.media.url, caption: [post.title, post.text].filter(Boolean).join(' — '), author: author.displayName }} onClose={() => setAiOpen(false)} onUseReply={() => undefined} />}
       {sheet === 'edit' && <EditPostSheet post={post} setPosts={setPosts} onClose={() => setSheet(null)} />}
       {sheet === 'report' && <ReportSheet post={post} me={currentUser.id} onClose={() => setSheet(null)} />}
     </>
@@ -10235,9 +11179,9 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
     const r = new Room({
       adaptiveStream: true,
       dynacast: true,
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 48000 },
       videoCaptureDefaults: { facingMode: 'user', resolution: { width: 1280, height: 720, frameRate: 30 } },
-      publishDefaults: { simulcast: true, videoEncoding: { maxBitrate: 1_800_000, maxFramerate: 30 }, dtx: true, red: true, audioPreset: { maxBitrate: 32_000 }, degradationPreference: 'balanced' },
+      publishDefaults: { simulcast: true, videoEncoding: { maxBitrate: 2_500_000, maxFramerate: 30 }, dtx: true, red: true, audioPreset: { maxBitrate: 64_000 }, degradationPreference: 'balanced' },
     });
     r.on(RoomEvent.TrackSubscribed, (track: LkTrack & { source?: string }) => {
       const el = track.attach();
@@ -11644,19 +12588,233 @@ function LocationPicker({ onPick, onClose }: { onPick: (l: GeoLoc) => void; onCl
 
 // ============ KIX Studio: camera with colour filters, face filters and a music clip to lip-sync to ============
 type FaceLm = { x: number; y: number }[];
-const STUDIO_CF: { n: string; css: string; tint?: [string, number]; sp?: [string, string]; v?: number; bl?: number; gr?: number; lk?: string }[] = STORY_FILTERS.map(f => {
-  const x = f.fx;
-  return {
-    n: f.n, css: f.f === 'none' ? '' : f.f,
-    ...(x?.t ? { tint: [x.t[0], Math.round(x.t[2] * 55) / 100] as [string, number] } : {}),
-    ...(x?.g ? { sp: [x.g[0], x.g[1]] as [string, string] } : {}),
-    ...(x?.v ? { v: x.v } : {}), ...(x?.bl ? { bl: x.bl } : {}), ...(x?.gr ? { gr: x.gr } : {}), ...(x?.lk ? { lk: x.lk[0] } : {}),
+// Colour looks in the studio are Cloudinary's (see CLOUD_LOOKS); the live camera only shows a light CSS hint, the real look is applied to the captured photo / clip.
+const STUDIO_CF: { n: string; css: string; tint?: [string, number]; sp?: [string, string]; v?: number; bl?: number; gr?: number; lk?: string }[] = [{ n: '', css: '' }];
+const LOOK_PREVIEW: Record<string, string> = { bw: 'grayscale(1)', sepia: 'sepia(.9)', vivid: 'saturate(1.45) contrast(1.08)', warm: 'sepia(.25) saturate(1.2) hue-rotate(-8deg)', cool: 'hue-rotate(12deg) saturate(.95) brightness(1.03)', fade: 'contrast(.88) saturate(.8) brightness(1.08)', noir: 'grayscale(1) contrast(1.3)', vintage: 'sepia(.5) contrast(.9)' };
+// ===== Snap-style lenses: smooth WebGL warp driven by MediaPipe Face Landmarker + live voice changer (Web Audio) =====
+type Pt = { x: number; y: number };
+type Op = [number, number, number, number, number]; // centre x, centre y, radius x, radius y, strength (+ magnify / - pinch)
+type LensGeo = { eyeL: Pt; eyeR: Pt; nose: Pt; mouth: Pt; chin: Pt; top: Pt; cheekL: Pt; cheekR: Pt; fc: Pt; fh: number; ew: number };
+type Voice = { id: string; n: string; e: string; r: number; f: number };
+const VOICES: Voice[] = [
+  { id: 'none', n: 'عادي', e: '🎙️', r: 1, f: 0 }, { id: 'baby', n: 'طفل', e: '👶', r: 1.55, f: 0 }, { id: 'chip', n: 'سنجاب', e: '🐿️', r: 1.9, f: 0 },
+  { id: 'deep', n: 'عملاق', e: '🦍', r: 0.72, f: 0 }, { id: 'alien', n: 'فضائي', e: '👽', r: 1.3, f: 38 }, { id: 'robot', n: 'روبوت', e: '🤖', r: 1, f: 55 },
+];
+const voiceMsg = (id: string) => { const v = VOICES.find(x => x.id === id) ?? VOICES[0]; return { r: v.r, f: v.f }; };
+const mid2 = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const LENSES: { n: string; e: string; v: string; ops: (g: LensGeo, t: number, j: number) => Op[]; g?: boolean; draw?: (c: CanvasRenderingContext2D, g: LensGeo, t: number) => void }[] = [
+  { n: 'بدون', e: '🚫', v: 'none', ops: () => [] },
+  { n: 'طفل', e: '👶', v: 'baby', ops: g => [[g.eyeL.x, g.eyeL.y, g.ew * .36, g.ew * .36, .6], [g.eyeR.x, g.eyeR.y, g.ew * .36, g.ew * .36, .6], [g.nose.x, g.nose.y, g.ew * .32, g.ew * .32, -.5], [g.mouth.x, g.mouth.y, g.ew * .42, g.ew * .3, -.45], [g.fc.x, g.fc.y, g.fh * .8, g.fh * .8, .3]] },
+  { n: 'راس كبير', e: '🗿', v: 'deep', ops: g => [[g.fc.x, g.fc.y, g.fh * 1.05, g.fh * 1.05, .5]] },
+  { n: 'بالون', e: '🎈', v: 'chip', ops: (g, t) => [[g.fc.x, g.fc.y, g.fh * 1.05, g.fh * 1.05, .35 + .25 * Math.sin(t / 350)]] },
+  { n: 'ضم الوجه', e: '🤏', v: 'chip', ops: g => [[g.nose.x, g.nose.y, g.fh * .85, g.fh * .85, -.75]] },
+  { n: 'فضائي', e: '👽', v: 'alien', ops: g => [[g.top.x, g.top.y + g.fh * .15, g.fh * .7, g.fh * .9, .55], [g.eyeL.x, g.eyeL.y, g.ew * .4, g.ew * .4, .7], [g.eyeR.x, g.eyeR.y, g.ew * .4, g.ew * .4, .7], [g.mouth.x, g.mouth.y, g.ew * .4, g.ew * .3, -.6], [g.chin.x, g.chin.y, g.fh * .4, g.fh * .4, -.5]] },
+  { n: 'عيون كبيرة', e: '👀', v: 'none', ops: g => [[g.eyeL.x, g.eyeL.y, g.ew * .34, g.ew * .34, .7], [g.eyeR.x, g.eyeR.y, g.ew * .34, g.ew * .34, .7]] },
+  { n: 'هامستر', e: '🐹', v: 'chip', ops: g => [[g.cheekL.x, g.cheekL.y, g.ew * .55, g.ew * .55, .65], [g.cheekR.x, g.cheekR.y, g.ew * .55, g.ew * .55, .65]] },
+  { n: 'سمكة', e: '🐟', v: 'none', ops: g => [[g.mouth.x, g.mouth.y, g.ew * .62, g.ew * .4, .7], [g.eyeL.x, g.eyeL.y, g.ew * .3, g.ew * .3, .35], [g.eyeR.x, g.eyeR.y, g.ew * .3, g.ew * .3, .35]] },
+  { n: 'ضحكة ضخمة', e: '😁', v: 'none', ops: g => [[g.mouth.x, g.mouth.y, g.ew * .9, g.ew * .45, .65], [g.cheekL.x, g.cheekL.y, g.ew * .4, g.ew * .4, .3], [g.cheekR.x, g.cheekR.y, g.ew * .4, g.ew * .4, .3]] },
+  { n: 'ذقن كبيرة', e: '🧔', v: 'deep', ops: g => [[g.chin.x, g.chin.y, g.fh * .5, g.fh * .45, .65]] },
+  { n: 'مهرج', e: '🤡', v: 'none', ops: g => [[g.nose.x, g.nose.y, g.ew * .5, g.ew * .5, .75]] },
+  { n: 'روبوت', e: '🤖', v: 'robot', ops: g => [[g.eyeL.x, g.eyeL.y, g.ew * .3, g.ew * .3, .55], [g.eyeR.x, g.eyeR.y, g.ew * .3, g.ew * .3, .55], [g.mouth.x, g.mouth.y, g.ew * .5, g.ew * .2, -.4], [g.nose.x, g.nose.y, g.ew * .3, g.ew * .3, -.3]] },
+  // --- reacts to the mouth: j = how wide the mouth is open (0..1, from MediaPipe blendshapes) ---
+  { n: 'فم بيكبر', e: '😮', v: 'none', ops: (g, _t, j) => [[g.mouth.x, g.mouth.y, g.ew * (.6 + .4 * j), g.ew * (.55 + .4 * j), .1 + .7 * j]] },
+  { n: 'راس بتنفخ', e: '🫧', v: 'chip', ops: (g, _t, j) => [[g.fc.x, g.fc.y, g.fh * 1.05, g.fh * 1.05, .08 + .55 * j]] },
+  { n: 'عيون بتطلع', e: '😳', v: 'none', ops: (g, _t, j) => [[g.eyeL.x, g.eyeL.y, g.ew * .36, g.ew * .36, .2 + .55 * j], [g.eyeR.x, g.eyeR.y, g.ew * .36, g.ew * .36, .2 + .55 * j]] },
+  { n: 'مغنّي', e: '🎤', v: 'none', ops: (g, _t, j) => [[g.mouth.x, g.mouth.y, g.ew * .9, g.ew * .7, .1 + .65 * j], [g.chin.x, g.chin.y, g.fh * .45, g.fh * .45, .2 + .3 * j]] },
+  { n: 'مرعب', e: '😱', v: 'deep', ops: (g, _t, j) => [[g.eyeL.x, g.eyeL.y, g.ew * .36, g.ew * .36, .6], [g.eyeR.x, g.eyeR.y, g.ew * .36, g.ew * .36, .6], [g.mouth.x, g.mouth.y, g.ew * .8, g.ew * .6, .3 + .4 * j]] },
+  // --- animated ---
+  { n: 'دايخ', e: '🥴', v: 'alien', ops: (g, t) => [[g.eyeL.x, g.eyeL.y, g.ew * .4, g.ew * .4, .45 * Math.sin(t / 200)], [g.eyeR.x, g.eyeR.y, g.ew * .4, g.ew * .4, -.45 * Math.sin(t / 200)], [g.fc.x + Math.sin(t / 300) * g.fh * .1, g.fc.y, g.fh * .9, g.fh * .9, .25]] },
+  { n: 'موجة', e: '🌀', v: 'alien', ops: (g, t) => [0, 1, 2, 3].map(k => [g.fc.x + Math.cos(t / 400 + k * Math.PI / 2) * g.fh * .33, g.fc.y + Math.sin(t / 400 + k * Math.PI / 2) * g.fh * .33, g.fh * .4, g.fh * .4, .5] as Op) },
+  { n: 'عيون بتنبض', e: '💓', v: 'none', ops: (g, t) => [[g.eyeL.x, g.eyeL.y, g.ew * .36, g.ew * .36, .45 + .3 * Math.sin(t / 250)], [g.eyeR.x, g.eyeR.y, g.ew * .36, g.ew * .36, .45 + .3 * Math.sin(t / 250)]] },
+  { n: 'ضم وفرد', e: '🔄', v: 'chip', ops: (g, t) => [[g.nose.x, g.nose.y, g.fh * .95, g.fh * .95, .6 * Math.sin(t / 500)]] },
+  // --- faces ---
+  { n: 'بيبي ضخم', e: '🍼', v: 'baby', ops: g => [[g.eyeL.x, g.eyeL.y, g.ew * .38, g.ew * .38, .7], [g.eyeR.x, g.eyeR.y, g.ew * .38, g.ew * .38, .7], [g.nose.x, g.nose.y, g.ew * .32, g.ew * .32, -.6], [g.mouth.x, g.mouth.y, g.ew * .42, g.ew * .3, -.55], [g.fc.x, g.fc.y, g.fh * .85, g.fh * .85, .45]] },
+  { n: 'راس صغيرة', e: '🔬', v: 'chip', ops: g => [[g.fc.x, g.fc.y, g.fh * 1.1, g.fh * 1.1, -.55]] },
+  { n: 'وش تخين', e: '🍔', v: 'deep', ops: g => [[g.fc.x, g.fc.y, g.fh * .9, g.fh * .9, .4], [g.cheekL.x, g.cheekL.y, g.ew * .5, g.ew * .5, .5], [g.cheekR.x, g.cheekR.y, g.ew * .5, g.ew * .5, .5]] },
+  { n: 'نحيف', e: '🥒', v: 'none', ops: g => [[g.cheekL.x, g.cheekL.y, g.ew * .55, g.ew * .55, -.5], [g.cheekR.x, g.cheekR.y, g.ew * .55, g.ew * .55, -.5], [g.chin.x, g.chin.y, g.fh * .4, g.fh * .4, -.4]] },
+  { n: 'جبهة كبيرة', e: '🧠', v: 'alien', ops: g => [[g.top.x, g.top.y + g.fh * .08, g.fh * .55, g.fh * .6, .65]] },
+  { n: 'عين واحدة', e: '👁️', v: 'none', ops: g => [[g.eyeL.x, g.eyeL.y, g.ew * .4, g.ew * .4, .75], [g.eyeR.x, g.eyeR.y, g.ew * .3, g.ew * .3, -.7]] },
+  { n: 'عيون صغيرة', e: '🐭', v: 'chip', ops: g => [[g.eyeL.x, g.eyeL.y, g.ew * .34, g.ew * .34, -.55], [g.eyeR.x, g.eyeR.y, g.ew * .34, g.ew * .34, -.55]] },
+  { n: 'خنزير', e: '🐷', v: 'none', ops: g => [[g.nose.x, g.nose.y, g.ew * .4, g.ew * .4, .75], [g.mouth.x, g.mouth.y, g.ew * .4, g.ew * .25, -.3]] },
+  { n: 'شفايف كبيرة', e: '💋', v: 'none', ops: g => [[g.mouth.x, g.mouth.y, g.ew * .5, g.ew * .25, .6]] },
+  { n: 'نص الوش', e: '🌗', v: 'none', ops: g => [[g.eyeL.x, g.eyeL.y, g.fh * .6, g.fh * .6, .55], [g.cheekL.x, g.cheekL.y, g.ew * .5, g.ew * .5, .5]] },
+  { n: 'ذقن مدببة', e: '🔻', v: 'none', ops: g => [[g.chin.x, g.chin.y, g.fh * .4, g.fh * .4, -.6], [g.top.x, g.top.y + g.fh * .08, g.fh * .5, g.fh * .5, .3]] },
+  { n: 'مخلوق', e: '👹', v: 'deep', ops: g => [[g.nose.x, g.nose.y, g.ew * .4, g.ew * .4, .5], [g.eyeL.x, g.eyeL.y, g.ew * .36, g.ew * .36, .5], [g.eyeR.x, g.eyeR.y, g.ew * .36, g.ew * .36, .5], [g.mouth.x, g.mouth.y, g.ew * .7, g.ew * .4, .5], [g.chin.x, g.chin.y, g.fh * .45, g.fh * .45, .4]] },
+  { n: 'جنّي', e: '🧞', v: 'deep', ops: g => [[g.fc.x, g.fc.y, g.fh, g.fh, .3], [g.chin.x, g.chin.y, g.fh * .5, g.fh * .5, .55], [g.eyeL.x, g.eyeL.y, g.ew * .3, g.ew * .3, .4], [g.eyeR.x, g.eyeR.y, g.ew * .3, g.ew * .3, .4]] },
+];
+
+// ===== Glasses (sunglasses, mirrored, neon...) drawn on top of the eyes, following the head tilt =====
+type GStyle = { shape: 'rect' | 'round' | 'heart' | 'star' | 'aviator' | 'cat' | 'wrap' | 'three'; stops: string[]; mirror?: boolean; frame: string; glow?: string; alpha?: number };
+const rrPath = (c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) => { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); };
+function lensPath(c: CanvasRenderingContext2D, shape: GStyle['shape'], w: number, h: number) {
+  c.beginPath();
+  switch (shape) {
+    case 'round': c.arc(0, 0, w / 2, 0, Math.PI * 2); break;
+    case 'heart': c.moveTo(0, h * .45); c.bezierCurveTo(-w * .75, h * .05, -w * .5, -h * .7, 0, -h * .2); c.bezierCurveTo(w * .5, -h * .7, w * .75, h * .05, 0, h * .45); break;
+    case 'star': for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, r = (k % 2 ? .45 : 1) * Math.min(w, h) * .66; if (k) c.lineTo(Math.cos(a) * r, Math.sin(a) * r); else c.moveTo(Math.cos(a) * r, Math.sin(a) * r); } c.closePath(); break;
+    case 'aviator': c.moveTo(-w / 2, -h / 2); c.quadraticCurveTo(0, -h * .62, w / 2, -h / 2); c.bezierCurveTo(w * .5, h * .3, w * .15, h * .62, 0, h * .62); c.bezierCurveTo(-w * .15, h * .62, -w * .5, h * .3, -w / 2, -h / 2); c.closePath(); break;
+    case 'cat': c.moveTo(-w / 2, -h * .6); c.quadraticCurveTo(-w * .05, -h * .35, w / 2, -h * .3); c.quadraticCurveTo(w * .56, h * .5, 0, h * .55); c.quadraticCurveTo(-w * .45, h * .55, -w / 2, -h * .6); c.closePath(); break;
+    default: rrPath(c, -w / 2, -h / 2, w, h, h * .22);
+  }
+}
+function drawGlasses(c: CanvasRenderingContext2D, g: LensGeo, t: number, s: GStyle) {
+  let a = g.eyeL, b = g.eyeR; if (a.x > b.x) [a, b] = [b, a];
+  const ang = Math.atan2(b.y - a.y, b.x - a.x), d = Math.hypot(b.x - a.x, b.y - a.y), c0 = mid2(a, b);
+  const w = g.ew * .44, h = s.shape === 'round' ? w : w * .74;
+  c.save(); c.translate(c0.x, c0.y); c.rotate(ang); c.lineJoin = 'round'; c.lineWidth = Math.max(2, g.ew * .028);
+  const fillIt = (cols: string[], gw: number, gh: number) => {
+    const q = c.createLinearGradient(-gw / 2, -gh / 2, gw / 2, gh / 2); cols.forEach((col, i) => q.addColorStop(i / Math.max(1, cols.length - 1), col));
+    c.globalAlpha = s.alpha ?? .9; c.fillStyle = q; c.fill(); c.globalAlpha = 1;
+    if (s.mirror) { const p = ((t / 1400) % 1.8) - .4; const sh = c.createLinearGradient(-gw / 2, -gh / 2, gw / 2, gh / 2); for (const [o, al] of [[p - .12, 0], [p, .6], [p + .12, 0]]) sh.addColorStop(Math.min(1, Math.max(0, o)), `rgba(255,255,255,${al})`); c.fillStyle = sh; c.fill(); }
+    c.fillStyle = 'rgba(255,255,255,.22)'; c.save(); c.beginPath(); c.ellipse(-gw * .18, -gh * .22, gw * .14, gh * .08, -.5, 0, Math.PI * 2); c.fill(); c.restore();
+    if (s.glow) { c.shadowColor = s.glow; c.shadowBlur = 16; }
+    c.strokeStyle = s.frame; c.stroke();
   };
-});
-const STUDIO_FX = ['بدون', '🕶️ نظارة', '👑 تاج', '🐶 كلب', '🥸 شنب', '😍 قلوب', '🌟 نيون', '🐱 قطة', '🐰 أرنب', '🤓 نظارة دائرية', '😈 شيطان', '😇 هالة', '🌼 تاج ورد', '🎩 قبعة', '🎓 تخرج', '😊 خدود', '💋 أحمر شفاه', '🎀 ظل عيون', '⭐ نجوم', '❄️ ثلج', '🔥 نار', '🎭 قناع', '🧔 لحية', '🎅 بابا نويل', '🙄 عيون كبيرة', '🤡 أنف مهرج', '🎬 نظارة 3D', '🎧 سماعات', '💎 ألماسة', '🌈 قوس قزح', '😢 دموع', '🐲 تنين', '✨ تجميل ذكي', '👀 عيون ضخمة', '😁 ابتسامة ضخمة', '🔮 وجه مجسّم', '🪞 مرآة', '📺 غلتش', '🧊 هولوجرام', '🥇 وجه ذهبي', '🎨 كارتون', '🦋 فراشات', '🤪 وجه ضخم', '🎈 رأس كبير', '😵 وجه ممطوط', '🫓 وجه مفلطح', '👄 فم عملاق', '🐽 أنف ضخم', '👸 ملكة', '🥽 سايبر', '🌈 دموع ملونة', '💫 هالة نيون', '🧛 دراكولا', '🤖 روبوت', '🦄 يونيكورن', '🎉 حفلة', '👁️ عين ثالثة', '🌸 أنمي', '💄 جلام', '🌷 بلاش كوري', '✨ هايلايتر', '🍑 خوخ', '🌙 سموكي', '❤️ ريد ليب', '💜 نيون وجه', '🌈 وجه ملوّن', '🧿 جلاس سكين', '🖤 غوثيك', '🤎 نمش', '🍓 توت', '🌅 جولدن آور', '🐻 دبدوب', '🦊 ثعلب', '🐼 باندا', '🏴‍☠️ قرصان', '🧙 ساحر', '🤠 كاوبوي', '🐝 نحلة', '🐸 ضفدع', '🐷 خنزير', '🧢 كاب', '🌸 تاج ورد ناعم', '🐨 كوالا', '🐯 نمر', '🐭 فار', '🦁 أسد', '✨ نمش ذهبي', '🎀 فيونكة', '👓 نظارة شفافة', '😎 نظارة قلوب', '🌟 نجوم بتلف', '💠 تاج كريستال', '🐶 جرو', '👼 ملاك'];
-// The oldest, plain-emoji lenses are hidden from the picker (their code stays so the numbering never shifts). Newest first.
-const STUDIO_FX_OLD = new Set([2, 4, 5, 12, 13, 14, 16, 18, 19, 20, 25, 28, 30, 31]);
-const STUDIO_FX_ORDER: number[] = [0, ...Array.from({ length: 13 }, (_, k) => 81 + k), ...Array.from({ length: 10 }, (_, k) => 71 + k), ...Array.from({ length: 70 }, (_, k) => k + 1).filter(i => !STUDIO_FX_OLD.has(i))];
+  if (s.shape === 'wrap') { rrPath(c, -d / 2 - w * .62, -h * .42, d + w * 1.24, h * .84, h * .3); c.save(); fillIt(s.stops, d + w * 1.24, h * .84); c.restore(); }
+  else {
+    for (const side of [1, -1]) { c.save(); c.translate(-side * d / 2, 0); c.scale(side, 1); lensPath(c, s.shape === 'three' ? 'rect' : s.shape, w, h); fillIt(s.shape === 'three' ? (side === 1 ? ['#ff2a2a', '#ff2a2a'] : ['#19d3ff', '#19d3ff']) : s.stops, w, h); c.restore(); }
+    c.strokeStyle = s.frame; c.beginPath(); c.moveTo(-d / 2 + w / 2, -h * .15); c.quadraticCurveTo(0, -h * .38, d / 2 - w / 2, -h * .15);
+    c.moveTo(-d / 2 - w / 2, -h * .1); c.lineTo(-d / 2 - w / 2 - g.ew * .16, -h * .05); c.moveTo(d / 2 + w / 2, -h * .1); c.lineTo(d / 2 + w / 2 + g.ew * .16, -h * .05); c.stroke();
+  }
+  c.restore();
+}
+const GLASSES: { n: string; e: string; s: GStyle }[] = [
+  { n: 'نظارة شمس', e: '🕶️', s: { shape: 'rect', stops: ['#111', '#2b2b2b'], frame: '#0a0a0a', alpha: .93 } },
+  { n: 'عاكسة', e: '🪞', s: { shape: 'rect', stops: ['#35e0ff', '#7b5cff', '#ff7ad9'], mirror: true, frame: '#222' } },
+  { n: 'عاكسة دهب', e: '🌞', s: { shape: 'round', stops: ['#fff1a8', '#e0a526', '#8a5a00'], mirror: true, frame: '#6b4a00' } },
+  { n: 'طيار', e: '🛩️', s: { shape: 'aviator', stops: ['#cfd8dc', '#607d8b', '#263238'], mirror: true, frame: '#b0bec5' } },
+  { n: 'قلوب', e: '😍', s: { shape: 'heart', stops: ['#ff8aa8', '#e0114f'], frame: '#9b0034', alpha: .85 } },
+  { n: 'نجوم', e: '⭐', s: { shape: 'star', stops: ['#fff59d', '#ffb300'], frame: '#ff6f00', alpha: .85 } },
+  { n: 'دائرية', e: '🤓', s: { shape: 'round', stops: ['rgba(180,220,255,.3)', 'rgba(180,220,255,.12)'], frame: '#222', alpha: 1 } },
+  { n: 'قطة', e: '🐱', s: { shape: 'cat', stops: ['#1a1a1a', '#3a2a4a'], frame: '#c2185b', alpha: .92 } },
+  { n: 'نيون', e: '🌟', s: { shape: 'rect', stops: ['rgba(0,255,255,.22)', 'rgba(255,0,200,.22)'], frame: '#4df', glow: '#0ff', alpha: 1 } },
+  { n: 'ماتريكس', e: '🕴️', s: { shape: 'wrap', stops: ['#0b0b0b', '#1c1c1c'], frame: '#000', alpha: .96 } },
+  { n: 'سكي', e: '🥽', s: { shape: 'wrap', stops: ['#42a5f5', '#ab47bc', '#ff7043'], mirror: true, frame: '#111', alpha: .95 } },
+  { n: '3D', e: '🎬', s: { shape: 'three', stops: ['#f33', '#1dd'], frame: '#222', alpha: .55 } },
+];
+for (const x of GLASSES) LENSES.push({ n: x.n, e: x.e, v: 'none', g: true, ops: () => [], draw: (c, g, t) => drawGlasses(c, g, t, x.s) });
+
+// ===== Green screen ("scene" filters): MediaPipe Image Segmenter cuts the person out, then scenes / photos / trend templates go behind them =====
+type SegMask = { width: number; height: number; getAsFloat32Array: () => Float32Array; close: () => void };
+type Segmenter = { segmentForVideo: (v: HTMLVideoElement, ts: number, cb: (r: { confidenceMasks?: SegMask[] }) => void) => void };
+let maskCv: HTMLCanvasElement | null = null, personCv: HTMLCanvasElement | null = null, segVote = 0;
+function updateMask(seg: Segmenter, v: HTMLVideoElement, ts: number) {
+  seg.segmentForVideo(v, ts, r => {
+    const ms = r.confidenceMasks; if (!ms || !ms.length) return;
+    const m = ms[ms.length > 1 ? 1 : 0]; const w = m.width, h = m.height; const a = m.getAsFloat32Array();
+    // The person is usually in the middle of the frame: if the middle looks like "background" the mask is inverted, so flip it.
+    const cen = a[Math.floor(h * .55) * w + (w >> 1)], cor = (a[Math.floor(h * .05) * w + Math.floor(w * .05)] + a[Math.floor(h * .05) * w + Math.floor(w * .95)]) / 2;
+    segVote = Math.max(-40, Math.min(40, segVote + (cen > cor ? 1 : -1)));
+    const inv = segVote < 0; const s = Math.max(1, Math.floor(w / 200)); const mw = Math.floor(w / s), mh = Math.floor(h / s);
+    maskCv = maskCv ?? document.createElement('canvas'); if (maskCv.width !== mw || maskCv.height !== mh) { maskCv.width = mw; maskCv.height = mh; }
+    const x = maskCv.getContext('2d');
+    if (x) {
+      const im = x.createImageData(mw, mh);
+      for (let yy = 0; yy < mh; yy++) for (let xx = 0; xx < mw; xx++) { const p0 = a[yy * s * w + xx * s]; const p = inv ? 1 - p0 : p0; const o = (yy * mw + xx) * 4; im.data[o] = im.data[o + 1] = im.data[o + 2] = 255; im.data[o + 3] = Math.max(0, Math.min(1, (p - .35) / .3)) * 255; }
+      x.putImageData(im, 0, 0);
+    }
+    ms.forEach(q => q.close());
+  });
+}
+const GS: { n: string; e: string; ps?: number; ax?: number; ay?: number; u?: boolean; r?: boolean }[] = [
+  { n: 'بدون', e: '🚫' }, { n: 'من معرضك', e: '🖼️', u: true }, { n: 'رد على صورة', e: '💬', ps: .45, ax: 1, ay: 1, u: true },
+  { n: 'اختار الزوج', e: '💍', ps: .72, ax: .5, ay: 1 }, { n: 'اختار A/B', e: '⚖️', ps: .78, ax: .5, ay: 1 }, { n: 'ترند', e: '🔥', ps: .85, ax: .5, ay: 1 }, { n: 'خبر عاجل', e: '📰', ps: .9, ax: .5, ay: .8 },
+  { n: 'بلور', e: '🌫️' }, { n: 'نيون', e: '🌌' }, { n: 'غروب', e: '🌅' }, { n: 'فضاء', e: '🪐' }, { n: 'مدينة', e: '🌃' }, { n: 'كونفيتي', e: '🎉' }, { n: 'صورة عشوائية', e: '🎲', r: true },
+];
+const GS_TXT: Record<number, string[]> = { 3: ['💼 غني', '😂 كوميدي', '💪 رياضي'], 4: ['🍕 بيتزا', '🍔 برجر', ''], 5: ['🔥 ترند', '', ''], 6: ['عاجل: اكتب خبرك هنا', '', ''] };
+type GSState = { bg: HTMLImageElement | HTMLVideoElement | null; vid: HTMLVideoElement; mirror: boolean; txt: string[] };
+const rnd1 = (k: number) => ((k * 9301 + 49297) % 233280) / 233280;
+function coverEl(c: CanvasRenderingContext2D, el: HTMLImageElement | HTMLVideoElement, CW: number, CH: number) {
+  const w = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth, h = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
+  if (!w || !h) { c.fillStyle = '#111'; c.fillRect(0, 0, CW, CH); return; }
+  const s = Math.max(CW / w, CH / h); c.drawImage(el, (CW - w * s) / 2, (CH - h * s) / 2, w * s, h * s);
+}
+function sceneBg(c: CanvasRenderingContext2D, id: number, CW: number, CH: number, t: number, st: GSState, canFilter: boolean) {
+  const lin = (a: string, b: string) => { const q = c.createLinearGradient(0, 0, 0, CH); q.addColorStop(0, a); q.addColorStop(1, b); c.fillStyle = q; c.fillRect(0, 0, CW, CH); };
+  switch (id) {
+    case 1: case 2: case 13: if (st.bg) coverEl(c, st.bg, CW, CH); else lin('#111', '#3a3a3a'); break;
+    case 3: lin('#ff9a9e', '#a18cd1'); break;
+    case 4: c.fillStyle = '#ff4d6d'; c.fillRect(0, 0, CW / 2, CH); c.fillStyle = '#3a86ff'; c.fillRect(CW / 2, 0, CW / 2, CH); break;
+    case 5: { lin('#0a0014', '#240046'); const q = c.createRadialGradient(CW / 2, CH * .6, 10, CW / 2, CH * .6, CH * .6); q.addColorStop(0, `hsla(${(t / 20) % 360},100%,55%,.55)`); q.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = q; c.fillRect(0, 0, CW, CH); break; }
+    case 6: { lin('#0d47a1', '#001e4d'); c.strokeStyle = 'rgba(255,255,255,.08)'; c.lineWidth = 2; for (let x = 0; x < CW; x += CW / 10) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, CH); c.stroke(); } for (let y = 0; y < CH; y += CW / 10) { c.beginPath(); c.moveTo(0, y); c.lineTo(CW, y); c.stroke(); } break; }
+    case 7: { c.save(); if (st.mirror) { c.translate(CW, 0); c.scale(-1, 1); } if (canFilter) (c as unknown as { filter: string }).filter = 'blur(18px) brightness(.9)'; coverEl(c, st.vid, CW, CH); c.restore(); break; }
+    case 8: { lin('#12002b', '#050010'); const hz = CH * .58; const q = c.createLinearGradient(0, CH * .3, 0, hz); q.addColorStop(0, '#ff2a9d'); q.addColorStop(1, '#ffb300'); c.fillStyle = q; c.beginPath(); c.arc(CW / 2, CH * .42, CW * .28, 0, Math.PI * 2); c.fill(); c.fillStyle = '#0a0018'; c.fillRect(0, hz, CW, CH - hz); c.strokeStyle = 'rgba(255,0,200,.7)'; c.lineWidth = 2; const f = (t / 700) % 1; for (let k = 0; k < 12; k++) { const u = (k + f) / 12; const y = hz + (CH - hz) * u * u; c.beginPath(); c.moveTo(0, y); c.lineTo(CW, y); c.stroke(); } for (let k = -8; k <= 8; k++) { c.beginPath(); c.moveTo(CW / 2 + k * CW * .03, hz); c.lineTo(CW / 2 + k * CW * .35, CH); c.stroke(); } break; }
+    case 9: { lin('#2b1055', '#ff512f'); const q = c.createRadialGradient(CW / 2, CH * .55, 5, CW / 2, CH * .55, CW * .35); q.addColorStop(0, '#fff3b0'); q.addColorStop(.5, '#ffb347'); q.addColorStop(1, 'rgba(255,120,60,0)'); c.fillStyle = q; c.fillRect(0, 0, CW, CH); break; }
+    case 10: { lin('#02010a', '#1b1b4b'); for (let k = 0; k < 90; k++) { c.fillStyle = `rgba(255,255,255,${.4 + .6 * Math.abs(Math.sin(t / 600 + k))})`; c.fillRect(rnd1(k) * CW, rnd1(k + 500) * CH, 2, 2); } const q = c.createRadialGradient(CW * .78, CH * .22, 4, CW * .78, CH * .22, CW * .16); q.addColorStop(0, '#ffd6a5'); q.addColorStop(1, '#c0392b'); c.fillStyle = q; c.beginPath(); c.arc(CW * .78, CH * .22, CW * .16, 0, Math.PI * 2); c.fill(); break; }
+    case 11: { lin('#0f0c29', '#302b63'); let x = 0, k = 0; while (x < CW) { const w = CW * (.08 + rnd1(k) * .07), h = CH * (.2 + rnd1(k + 9) * .3); c.fillStyle = '#0b0820'; c.fillRect(x, CH - h, w, h); for (let yy = CH - h + 10; yy < CH - 10; yy += 24) for (let xx = x + 6; xx < x + w - 10; xx += 16) if (rnd1(((xx * 7 + yy * 3) | 0) + Math.floor(t / 1500)) > .55) { c.fillStyle = '#ffd166'; c.fillRect(xx, yy, 6, 9); } x += w + 2; k++; } break; }
+    case 12: lin('#1d2671', '#c33764'); break;
+    default: lin('#222', '#444');
+  }
+}
+function sceneFg(c: CanvasRenderingContext2D, id: number, CW: number, CH: number, t: number, txt: string[]) {
+  const T = (s: string, x: number, y: number, px: number, col = '#fff', stroke?: string) => { c.font = `800 ${px}px sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; if (stroke) { c.lineWidth = px * .16; c.lineJoin = 'round'; c.strokeStyle = stroke; c.strokeText(s, x, y); } c.fillStyle = col; c.fillText(s, x, y); };
+  switch (id) {
+    case 3: { T('💍 اختار زوجك', CW / 2, CH * .05, CW * .075, '#fff', 'rgba(0,0,0,.45)'); const w = CW * .29, g = CW * .03; for (let k = 0; k < 3; k++) { const x = g + k * (w + g); rrPath(c, x, CH * .09, w, CH * .15, CH * .03); c.fillStyle = 'rgba(255,255,255,.88)'; c.fill(); const s = (txt[k] || '').trim(), sp = s.indexOf(' '); T(sp > 0 ? s.slice(0, sp) : '💖', x + w / 2, CH * .14, CW * .1); T(sp > 0 ? s.slice(sp + 1) : s, x + w / 2, CH * .205, CW * .045, '#222'); } break; }
+    case 4: { T('اختار 👇', CW / 2, CH * .04, CW * .05, '#fff', 'rgba(0,0,0,.4)'); T(txt[0] || 'A', CW * .25, CH * .11, CW * .07, '#fff', 'rgba(0,0,0,.4)'); T(txt[1] || 'B', CW * .75, CH * .11, CW * .07, '#fff', 'rgba(0,0,0,.4)'); c.beginPath(); c.arc(CW / 2, CH * .17, CW * .07, 0, Math.PI * 2); c.fillStyle = '#fff'; c.fill(); T('VS', CW / 2, CH * .17, CW * .06, '#111'); break; }
+    case 5: { const s = 1 + .05 * Math.sin(t / 200); c.save(); c.translate(CW / 2, CH * .12); c.scale(s, s); T(txt[0] || '🔥 ترند', 0, 0, CW * .13, '#fff', '#ff2a9d'); c.restore(); break; }
+    case 6: { const y = CH * .88, h = CH * .07; c.fillStyle = 'rgba(0,0,0,.65)'; c.fillRect(0, y, CW, h); rrPath(c, CW * .03, y - h * .3, CW * .2, h * 1.6, h * .2); c.fillStyle = '#e53935'; c.fill(); T('عاجل', CW * .13, y + h * .5, CW * .055); c.save(); c.beginPath(); c.rect(CW * .25, y, CW * .75, h); c.clip(); c.font = `700 ${CW * .045}px sans-serif`; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; const s = txt[0] || '', tw = c.measureText(s).width; c.fillText(s, CW - ((t / 6) % (tw + CW * .75)), y + h / 2); c.restore(); break; }
+    case 12: for (let k = 0; k < 50; k++) { c.save(); c.translate(((k * 83) % 100) / 100 * CW + Math.sin(t / 400 + k) * 20, ((t / 8) * (1 + k % 3) * .6 + k * 53) % (CH + 40) - 20); c.rotate(t / 300 + k); c.fillStyle = `hsl(${k * 37 % 360},90%,60%)`; c.fillRect(-5, -3, 10, 6); c.restore(); } break;
+  }
+}
+const lensGeo = (P: (i: number) => Pt): LensGeo => {
+  const top = P(10), chin = P(152);
+  return { eyeL: mid2(P(33), P(133)), eyeR: mid2(P(362), P(263)), nose: P(1), mouth: mid2(P(61), P(291)), chin, top, cheekL: P(205), cheekR: P(425), fc: mid2(top, chin), fh: Math.hypot(top.x - chin.x, top.y - chin.y), ew: Math.hypot(P(33).x - P(263).x, P(33).y - P(263).y) };
+};
+const smoothLm = (a: FaceLm | null, b: FaceLm | null): FaceLm | null => (!b ? null : !a || a.length !== b.length ? b : b.map((p, i) => ({ x: a[i].x + (p.x - a[i].x) * 0.6, y: a[i].y + (p.y - a[i].y) * 0.6 })));
+const LENS_FRAG = 'precision highp float;uniform sampler2D T;uniform vec2 R,O,S;uniform float M,N;uniform vec4 A[8];uniform float K[8];void main(){vec2 p=vec2(gl_FragCoord.x,R.y-gl_FragCoord.y);vec2 q=p;for(int i=0;i<8;i++){if(float(i)>=N)break;vec2 d=p-A[i].xy;vec2 e=d/A[i].zw;float t=dot(e,e);if(t<1.){float w=1.-t;q-=d*K[i]*w*w;}}if(M>.5)q.x=R.x-q.x;vec2 uv=(q-O)/S;gl_FragColor=(uv.x<0.||uv.x>1.||uv.y<0.||uv.y>1.)?vec4(0.,0.,0.,1.):texture2D(T,uv);}';
+type GLR = { c: HTMLCanvasElement; gl: WebGLRenderingContext; u: Record<string, WebGLUniformLocation | null> };
+let glr: GLR | null | undefined;
+function getGL(): GLR | null {
+  if (glr !== undefined) return glr;
+  glr = null;
+  try {
+    const c = document.createElement('canvas'); const gl = c.getContext('webgl'); if (!gl) return null;
+    const mk = (t: number, s: string) => { const o = gl.createShader(t)!; gl.shaderSource(o, s); gl.compileShader(o); return o; };
+    const p = gl.createProgram()!;
+    gl.attachShader(p, mk(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}')); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, LENS_FRAG));
+    gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null;
+    gl.useProgram(p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const a = gl.getAttribLocation(p, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const u: Record<string, WebGLUniformLocation | null> = {}; for (const n of ['R', 'O', 'S', 'M', 'N', 'A', 'K']) u[n] = gl.getUniformLocation(p, n);
+    glr = { c, gl, u };
+  } catch { glr = null; }
+  return glr;
+}
+function warpVideoGL(v: HTMLVideoElement, CW: number, CH: number, ox: number, oy: number, sw: number, sh: number, mirror: boolean, ops: Op[]): HTMLCanvasElement | null {
+  const r = getGL(); if (!r) return null; const { c, gl, u } = r;
+  if (c.width !== CW || c.height !== CH) { c.width = CW; c.height = CH; }
+  gl.viewport(0, 0, CW, CH);
+  try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v); } catch { return null; }
+  const n = Math.min(8, ops.length); const A = new Float32Array(32), K = new Float32Array(8);
+  for (let i = 0; i < n; i++) { A.set([ops[i][0], ops[i][1], ops[i][2], ops[i][3]], i * 4); K[i] = ops[i][4]; }
+  gl.uniform2f(u.R, CW, CH); gl.uniform2f(u.O, ox, oy); gl.uniform2f(u.S, sw, sh); gl.uniform1f(u.M, mirror ? 1 : 0); gl.uniform1f(u.N, n);
+  gl.uniform4fv(u.A, A); gl.uniform1fv(u.K, K);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  return c;
+}
+// Voice changer: a small granular pitch shifter (AudioWorklet) + optional ring modulation for robot / alien voices.
+const PITCH_WORKLET = `class KP extends AudioWorkletProcessor{constructor(){super();this.N=16384;this.b=new Float32Array(this.N);this.w=0;this.d=0;this.r=1;this.f=0;this.t=0;this.port.onmessage=e=>{this.r=e.data.r;this.f=e.data.f;};}
+process(ins,outs){const x=ins[0]&&ins[0][0],y=outs[0][0];if(!x)return true;const W=2400,N=this.N,b=this.b;
+for(let n=0;n<y.length;n++){b[this.w]=x[n];let s=x[n];
+if(this.r!==1){this.d+=1-this.r;if(this.d<0)this.d+=W;else if(this.d>=W)this.d-=W;const d1=this.d,d2=(this.d+W/2)%W;
+const rd=d=>{let p=this.w-d-1;while(p<0)p+=N;const i=Math.floor(p),fr=p-i;return b[i]*(1-fr)+b[(i+1)%N]*fr;};
+const g1=Math.sin(Math.PI*d1/W),g2=Math.sin(Math.PI*d2/W);s=g1*g1*rd(d1)+g2*g2*rd(d2);}
+if(this.f){this.t+=this.f/sampleRate;if(this.t>1)this.t-=1;s*=0.3+0.7*Math.sin(6.2831853*this.t);}
+y[n]=s;this.w=(this.w+1)%N;}return true;}}registerProcessor('kix-pitch',KP);`;
+async function voiceChain(mic: MediaStream): Promise<{ ac: AudioContext; node: AudioWorkletNode; dst: MediaStreamAudioDestinationNode } | null> {
+  try {
+    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ac = new AC(); const url = URL.createObjectURL(new Blob([PITCH_WORKLET], { type: 'text/javascript' }));
+    await ac.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    const node = new AudioWorkletNode(ac, 'kix-pitch', { outputChannelCount: [1] }); const src = ac.createMediaStreamSource(mic); const dst = ac.createMediaStreamDestination();
+    src.connect(node); node.connect(dst);
+    return { ac, node, dst };
+  } catch { return null; }
+}
 
 const FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
 type StudioTrack = { url: string; name: string; start: number; end: number; file?: File; lyBurned?: boolean };
@@ -12283,17 +13441,19 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
   const micRef = useRef<MediaStream | null>(null);
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
   const [mode, setMode] = useState<'photo' | 'video'>('photo');
-  const [ftab, setFtab] = useState<'color' | 'face'>('color');
-  const [cf, setCf] = useState(0);
-  const [cfI, setCfI] = useState(100);
-  const cfIR = useRef(1); cfIR.current = cfI / 100;
+  const [ftab, setFtab] = useState<'color' | 'face' | 'tt' | 'voice'>('face');
+  const [cl, setCl] = useState(''); const [clBusy, setClBusy] = useState(''); const clR = useRef(''); clR.current = cl;
   const [fx, setFx] = useState(0);
-  const cfR = useRef(0), fxR = useRef(0), facR = useRef<'user' | 'environment'>('user');
-  cfR.current = cf; fxR.current = fx; facR.current = facing;
+  const [voice, setVoice] = useState('none'); const voiceR = useRef('none'); voiceR.current = voice; const jawRef = useRef(0);
+  const [gs, setGs] = useState(0); const gsR = useRef(0); gsR.current = gs; const gsBg = useRef<HTMLImageElement | HTMLVideoElement | null>(null); const gsTxt = useRef<string[]>(['', '', '']); const bgUrl = useRef(''); const fileIn = useRef<HTMLInputElement>(null); const segRef = useRef<Segmenter | null>(null); const loadingSeg = useRef(false);
+  const acRef = useRef<AudioContext | null>(null), vnRef = useRef<AudioWorkletNode | null>(null);
+  useEffect(() => { vnRef.current?.port.postMessage(voiceMsg(voice)); }, [voice]);
+  const fxR = useRef(0), facR = useRef<'user' | 'environment'>('user');
+  fxR.current = fx; facR.current = facing;
   const [err, setErr] = useState('');
   const [ready, setReady] = useState(false);
   const [faceMsg, setFaceMsg] = useState('');
-  const lmkRef = useRef<{ detectForVideo: (v: HTMLVideoElement, t: number) => { faceLandmarks?: FaceLm[] }; close?: () => void } | null>(null);
+  const lmkRef = useRef<{ detectForVideo: (v: HTMLVideoElement, t: number) => { faceLandmarks?: FaceLm[]; faceBlendshapes?: { categories: { categoryName: string; score: number }[] }[] }; close?: () => void } | null>(null);
   const loadingFace = useRef(false);
   const lmRef = useRef<FaceLm | null>(null);
   const [rec, setRec] = useState(false);
@@ -12340,6 +13500,7 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
 
   useEffect(() => {
     let raf = 0; let lastDet = 0;
+    let lastSeg = 0;
     const loop = () => {
       raf = requestAnimationFrame(loop);
       const v = vref.current, c = cref.current;
@@ -12348,8 +13509,8 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
       const CW = c.width, CH = c.height, vw = v.videoWidth, vh = v.videoHeight;
       const sc = Math.max(CW / vw, CH / vh), ox = (CW - vw * sc) / 2, oy = (CH - vh * sc) / 2;
       const mirror = facR.current === 'user';
-      const f = STUDIO_CF[cfR.current];
-      const I = cfIR.current;
+      const f: (typeof STUDIO_CF)[number] = { n: '', css: LOOK_PREVIEW[clR.current] ?? '' };
+      const I = 1;
       const paint = (css: string, a: number) => {
         ctx.save(); ctx.globalAlpha = a;
         if (supportsFilter && css) (ctx as unknown as { filter: string }).filter = css;
@@ -12360,13 +13521,39 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
       if (I < 0.99 && f.css && supportsFilter) { paint('', 1); paint(f.css, I); } else paint(f.css, 1);
       if (!supportsFilter && f.tint) { ctx.save(); ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = Math.min(0.6, f.tint[1] * 3); ctx.fillStyle = f.tint[0]; ctx.fillRect(0, 0, CW, CH); ctx.restore(); }
       if (f.sp || f.bl || f.lk || f.gr || f.v) drawLookFx(ctx, c, f, I, supportsFilter, performance.now());
-      if (fxR.current > 0) {
+      if (gsR.current > 0 && GS[gsR.current]) {
+        const now = performance.now(); const sg = segRef.current;
+        if (sg && now - lastSeg > 40) { lastSeg = now; try { updateMask(sg, v, now); } catch { /* skip this frame */ } }
+        if (maskCv && maskCv.width) {
+          const S = GS[gsR.current];
+          sceneBg(ctx, gsR.current, CW, CH, now, { bg: gsBg.current, vid: v, mirror, txt: gsTxt.current }, supportsFilter);
+          const pc = personCv ?? (personCv = document.createElement('canvas'));
+          if (pc.width !== CW || pc.height !== CH) { pc.width = CW; pc.height = CH; }
+          const px = pc.getContext('2d');
+          if (px) {
+            px.globalCompositeOperation = 'source-over'; px.clearRect(0, 0, CW, CH);
+            px.save(); if (mirror) { px.translate(CW, 0); px.scale(-1, 1); } px.drawImage(v, ox, oy, vw * sc, vh * sc); px.restore();
+            px.globalCompositeOperation = 'destination-in';
+            px.save(); if (mirror) { px.translate(CW, 0); px.scale(-1, 1); } if (supportsFilter) (px as unknown as { filter: string }).filter = 'blur(2px)'; px.drawImage(maskCv, ox, oy, vw * sc, vh * sc); px.restore();
+            px.globalCompositeOperation = 'source-over';
+          }
+          const ps = S.ps ?? 1; ctx.drawImage(pc, (CW - CW * ps) * (S.ax ?? 0.5), (CH - CH * ps) * (S.ay ?? 0.5), CW * ps, CH * ps);
+          sceneFg(ctx, gsR.current, CW, CH, now, gsTxt.current);
+        }
+      } else if (fxR.current > 0 && LENSES[fxR.current]) {
+        const lens = LENSES[fxR.current];
         const lk = lmkRef.current; const now = performance.now();
-        if (lk && now - lastDet > 70) { lastDet = now; try { lmRef.current = lk.detectForVideo(v, now).faceLandmarks?.[0] ?? null; } catch { /* skip this frame */ } }
-        if (fxR.current >= 36 && fxR.current <= 37) warpFaceFx(ctx, c, fxR.current, null, { CW, vw, vh, sc, ox, oy, mirror }, now, supportsFilter);
-        else if (lmRef.current && ((fxR.current >= 32 && fxR.current <= 40) || (fxR.current >= 42 && fxR.current <= 47))) warpFaceFx(ctx, c, fxR.current, lmRef.current, { CW, vw, vh, sc, ox, oy, mirror }, now, supportsFilter);
-        else if (lmRef.current && fxR.current >= 58 && fxR.current <= 70) colorFaceFx(ctx, c, fxR.current, lmRef.current, { CW, vw, vh, sc, ox, oy, mirror }, now, supportsFilter);
-        else if (lmRef.current) drawFaceFx(ctx, fxR.current, lmRef.current, { CW, vw, vh, sc, ox, oy, mirror }, now);
+        if (lk && now - lastDet > 50) { lastDet = now; try { const res = lk.detectForVideo(v, now); lmRef.current = smoothLm(lmRef.current, res.faceLandmarks?.[0] ?? null); const jw = res.faceBlendshapes?.[0]?.categories.find(x => x.categoryName === 'jawOpen')?.score ?? 0; jawRef.current += (Math.min(1, jw * 1.6) - jawRef.current) * 0.5; } catch { /* skip this frame */ } }
+        const lm = lmRef.current;
+        if (lm) {
+          const P = (i: number): Pt => { const l = lm[i]; let x = ox + l.x * vw * sc; if (mirror) x = CW - x; return { x, y: oy + l.y * vh * sc }; };
+          const geo = lensGeo(P); const ops = lens.ops(geo, now, jawRef.current);
+          if (ops.length) {
+            const out = warpVideoGL(v, CW, CH, ox, oy, vw * sc, vh * sc, mirror, ops);
+            if (out) { ctx.save(); if (supportsFilter && f.css) (ctx as unknown as { filter: string }).filter = f.css; ctx.drawImage(out, 0, 0); ctx.restore(); }
+          }
+          lens.draw?.(ctx, geo, now);
+        }
       }
       if (recOn.current && (lyModeRef.current === 'video' || lyModeRef.current === 'both') && lyRef.current.length) {
         const li = lyActive(lyRef.current, (audRef.current?.currentTime ?? 0) + lyOffRef.current);
@@ -12388,9 +13575,8 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
   }, [supportsFilter]);
 
   const pickFx = async (i: number) => {
-    setFx(i);
+    setFx(i); if (i) setGs(0); setVoice(LENSES[i]?.v ?? 'none');
     if (i === 0) { lmRef.current = null; return; }
-    if (i === 36 || i === 37) return;
     if (lmkRef.current || loadingFace.current) return;
     loadingFace.current = true; setFaceMsg('بحمّل فلاتر الوجه...');
     try {
@@ -12398,11 +13584,51 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
       const url = `${base}/vision_bundle.mjs`;
       const mod = await import(/* @vite-ignore */ url);
       const fileset = await mod.FilesetResolver.forVisionTasks(`${base}/wasm`);
-      const mk = (delegate: string) => mod.FaceLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate }, runningMode: 'VIDEO', numFaces: 1 });
+      const mk = (delegate: string) => mod.FaceLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate }, runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true });
       lmkRef.current = await mk('GPU').catch(() => mk('CPU'));
       setFaceMsg('');
     } catch { setFaceMsg('فلاتر الوجه محتاجة إنترنت، حاول تاني'); setFx(0); }
     finally { loadingFace.current = false; }
+  };
+
+  const loadSeg = async () => {
+    if (segRef.current || loadingSeg.current) return;
+    loadingSeg.current = true; setFaceMsg('بحمّل فلتر الفصل عن الخلفية...');
+    try {
+      const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+      const url = `${base}/vision_bundle.mjs`;
+      const mod = await import(/* @vite-ignore */ url);
+      const fileset = await mod.FilesetResolver.forVisionTasks(`${base}/wasm`);
+      const mk = (delegate: string) => mod.ImageSegmenter.createFromOptions(fileset, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite', delegate }, runningMode: 'VIDEO', outputConfidenceMasks: true, outputCategoryMask: false });
+      segRef.current = await mk('GPU').catch(() => mk('CPU'));
+      setFaceMsg('');
+    } catch { setFaceMsg('فلاتر المشهد محتاجة إنترنت، حاول تاني'); setGs(0); }
+    finally { loadingSeg.current = false; }
+  };
+  const pickGs = async (i: number) => {
+    setGs(i);
+    if (i === 0) return;
+    setFx(0); lmRef.current = null;
+    gsTxt.current = GS_TXT[i] ? [...GS_TXT[i]] : ['', '', ''];
+    const S = GS[i];
+    if (S.u && (!gsBg.current || gsR.current === i)) fileIn.current?.click();
+    if (S.r) {
+      const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => { gsBg.current = im; }; im.onerror = () => setFaceMsg('تعذّر تحميل الصورة، جرّب تاني');
+      im.src = `https://picsum.photos/720/1280?random=${Date.now()}`;
+    }
+    await loadSeg();
+  };
+  const onBgFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
+    if (bgUrl.current) URL.revokeObjectURL(bgUrl.current);
+    const url = URL.createObjectURL(f); bgUrl.current = url;
+    if (f.type.startsWith('video/')) { const vd = document.createElement('video'); vd.src = url; vd.loop = true; vd.muted = true; vd.playsInline = true; void vd.play().catch(() => undefined); gsBg.current = vd; }
+    else { const im = new Image(); im.onload = () => { gsBg.current = im; }; im.src = url; }
+  };
+  const editTxt = () => {
+    const cur = gsTxt.current.slice(); const n = gsR.current === 3 ? 3 : gsR.current === 4 ? 2 : 1;
+    for (let k = 0; k < n; k++) { const r = window.prompt(`النص ${k + 1}`, cur[k]); if (r !== null) cur[k] = r.slice(0, 28); }
+    gsTxt.current = cur;
   };
 
   const startMusic = () => {
@@ -12415,27 +13641,50 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
     a.ontimeupdate = () => { if (a.currentTime >= end) a.currentTime = track.start; };
     void a.play().catch(() => undefined);
   };
+  // Colour look from Cloudinary: photos go through `cloudinary-filter`, clips through `cloudinary-video` (keys stay on the Supabase side). If it fails the original is kept.
+  const finish = async (f: File) => {
+    const id = clR.current; const vid = f.type.startsWith('video/');
+    const plain = () => setShot({ file: f, url: URL.createObjectURL(f) });
+    if (!id || (vid && !VIDEO_LOOK_IDS.includes(id))) { plain(); return; }
+    try {
+      let out: File;
+      if (vid) {
+        setClBusy('جاري رفع الفيديو...');
+        out = await cloudVideoLook(f, id, s => setClBusy(s === 'up' ? 'جاري رفع الفيديو...' : 'Cloudinary بيطبّق الفلتر...'));
+      } else {
+        setClBusy('جاري تطبيق الفلتر...');
+        const small = await shrinkImageFile(f);
+        const dataUrl = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(new Error('read')); r.readAsDataURL(small); });
+        const { data, error } = await supabase.functions.invoke('cloudinary-filter', { body: { image: dataUrl, filter: id } });
+        const img = (data as { image?: string } | null)?.image;
+        if (error || !img) throw new Error('cloud');
+        out = new File([await (await fetch(img)).blob()], `kix-studio-${id}.jpg`, { type: 'image/jpeg' });
+      }
+      setShot({ file: out, url: URL.createObjectURL(out) });
+    } catch (e) { console.error(e); setFaceMsg('تعذّر تطبيق الفلتر، دي النسخة الأصلية'); window.setTimeout(() => setFaceMsg(''), 3000); plain(); }
+    finally { setClBusy(''); }
+  };
   const snap = () => {
     const c = cref.current; if (!c) return;
     // Freeze the exact frame the moment the button is touched: the live canvas keeps changing (and face effects keep it busy) while the photo is being encoded.
     const t = document.createElement('canvas'); t.width = c.width; t.height = c.height;
     t.getContext('2d')!.drawImage(c, 0, 0);
-    t.toBlob(b => { if (!b) return; const f = new File([b], `kix-studio-${Date.now()}.jpg`, { type: 'image/jpeg' }); setShot({ file: f, url: URL.createObjectURL(f) }); }, 'image/jpeg', 0.92);
+    t.toBlob(b => { if (!b) return; const f = new File([b], `kix-studio-${Date.now()}.jpg`, { type: 'image/jpeg' }); void finish(f); }, 'image/jpeg', 0.92);
   };
   const startRec = async () => {
     const c = cref.current; if (!c || rec || typeof MediaRecorder === 'undefined') return;
     const out = (c as unknown as { captureStream: (fps: number) => MediaStream }).captureStream(30);
-    if (!track) { try { const a = await navigator.mediaDevices.getUserMedia({ audio: true }); a.getAudioTracks().forEach(t => out.addTrack(t)); micRef.current = a; } catch { /* record without sound */ } }
+    if (!track) { try { const a = await navigator.mediaDevices.getUserMedia({ audio: true }); micRef.current = a; const ch = await voiceChain(a); if (ch) { acRef.current = ch.ac; vnRef.current = ch.node; ch.node.port.postMessage(voiceMsg(voiceR.current)); ch.dst.stream.getAudioTracks().forEach(t => out.addTrack(t)); } else a.getAudioTracks().forEach(t => out.addTrack(t)); } catch { /* record without sound */ } }
     const mime = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m)) ?? '';
     const mr = new MediaRecorder(out, mime ? { mimeType: mime, videoBitsPerSecond: 4_000_000 } : undefined);
     chunks.current = [];
     mr.ondataavailable = e => { if (e.data.size) chunks.current.push(e.data); };
     mr.onstop = () => {
-      micRef.current?.getTracks().forEach(t => t.stop()); micRef.current = null;
+      micRef.current?.getTracks().forEach(t => t.stop()); micRef.current = null; void acRef.current?.close().catch(() => undefined); acRef.current = null; vnRef.current = null;
       audRef.current?.pause();
       const type = (mr.mimeType || mime || 'video/webm').split(';')[0];
       const f = new File([new Blob(chunks.current, { type })], `kix-studio-${Date.now()}.${type.includes('mp4') ? 'mp4' : 'webm'}`, { type });
-      setShot({ file: f, url: URL.createObjectURL(f) });
+      void finish(f);
     };
     recRef.current = mr; mr.start(250); setRec(true); setSecs(0); startMusic();
   };
@@ -12526,28 +13775,43 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
           </div>
         )}
         {faceMsg && <p className="absolute top-3 inset-x-0 text-center text-xs"><span className="px-3 py-1 rounded-full bg-black/60">{faceMsg}</span></p>}
+        <input ref={fileIn} type="file" accept="image/*,video/*" className="hidden" onChange={onBgFile} />
       </div>
       <div className="bg-black pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <div className="flex justify-center gap-2 pb-2">
-          {([['color', 'فلاتر ألوان'], ['face', 'فلاتر وجه']] as const).map(([k, l]) => <button key={k} onClick={() => setFtab(k)} className={`px-4 h-8 rounded-full text-xs font-bold ${ftab === k ? 'bg-white text-black' : 'bg-white/10 text-white'}`}>{l}</button>)}
+        <div className="flex justify-start gap-2 pb-2 px-3 overflow-x-auto no-scrollbar">
+          {([['face', 'وجه'], ['color', 'ألوان'], ['tt', 'مشهد'], ['voice', 'الصوت']] as const).map(([k, l]) => <button key={k} onClick={() => setFtab(k)} className={`px-3 h-8 whitespace-nowrap shrink-0 rounded-full text-xs font-bold ${ftab === k ? 'bg-white text-black' : 'bg-white/10 text-white'}`}>{l}</button>)}
         </div>
-        {ftab === 'color' && cf > 0 && STUDIO_CF[cf].css !== '' && (
-          <div className="flex items-center gap-3 px-6 pb-2"><span className="text-[11px] text-white/70 shrink-0">الشدة</span><input type="range" min={10} max={100} value={cfI} onChange={e => setCfI(Number(e.target.value))} className="flex-1 min-w-0 accent-white" aria-label="شدة الفلتر" /><span className="text-[11px] text-white/70 w-8 tabular-nums" dir="ltr">{cfI}%</span></div>
-        )}
+        {ftab === 'color' && cl !== '' && <div className="px-6 pb-2 text-[11px] text-white/60 text-center">المعاينة تقريبية، فلتر Cloudinary الحقيقي بيتطبّق بعد {mode === 'video' ? 'التسجيل' : 'التصوير'}</div>}
+        {ftab === 'voice' && <div className="px-6 pb-2 text-[11px] text-white/60 text-center">{track ? 'تغيير الصوت شغال مع تسجيل الميكروفون بس (من غير موسيقى)' : mode === 'video' ? 'الصوت بيتغيّر وقت التسجيل بالميكروفون' : 'الصوت بيشتغل في وضع الفيديو'}</div>}
+        {ftab === 'tt' && <div className="px-6 pb-2 flex items-center justify-center gap-3 text-[11px] text-white/60"><span>بيفصلك عن الخلفية وإنت بتتكلم قدامها</span>{[3, 4, 5, 6].includes(gs) && <button onClick={editTxt} className="px-3 h-6 rounded-full bg-white/15 text-white font-bold">✏️ تعديل النص</button>}{(gs === 1 || gs === 2 || gs === 13) && <button onClick={() => (gs === 13 ? void pickGs(13) : fileIn.current?.click())} className="px-3 h-6 rounded-full bg-white/15 text-white font-bold">{gs === 13 ? '🎲 صورة تانية' : '🖼️ غيّر الصورة'}</button>}</div>}
         <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3 pb-3">
           {ftab === 'color'
-            ? STUDIO_CF.map((f, i) => (
-              <button key={f.n} onClick={() => setCf(i)} className="shrink-0 w-[60px] flex flex-col items-center gap-1 active:scale-95 transition-transform">
-                <span className={`block w-[52px] h-[52px] rounded-2xl transition-all ${cf === i ? 'ring-2 ring-white scale-105 shadow-lg shadow-violet-500/40' : 'ring-1 ring-white/20'}`} style={{ background: f.sp ? `linear-gradient(160deg, ${f.sp[0]}, ${f.sp[1]})` : f.tint ? `linear-gradient(160deg, ${f.tint[0]}, #1f2937)` : i === 0 ? 'linear-gradient(160deg,#e5e7eb,#6b7280)' : 'linear-gradient(160deg,#a78bfa,#22d3ee)' }} />
-                <span className={`text-[10.5px] truncate max-w-full ${cf === i ? 'text-white font-bold' : 'text-white/65'}`}>{f.n}</span>
+            ? [{ id: '', l: 'بدون', g: 'linear-gradient(160deg,#e5e7eb,#6b7280)' }, ...CLOUD_LOOKS.filter(x => mode !== 'video' || VIDEO_LOOK_IDS.includes(x.id))].map(x => (
+              <button key={x.id} onClick={() => setCl(x.id)} className="shrink-0 w-[60px] flex flex-col items-center gap-1 active:scale-95 transition-transform">
+                <span className={`block w-[52px] h-[52px] rounded-2xl transition-all ${cl === x.id ? 'ring-2 ring-white scale-105 shadow-lg shadow-violet-500/40' : 'ring-1 ring-white/20'}`} style={{ background: x.g }} />
+                <span className={`text-[10.5px] truncate max-w-full ${cl === x.id ? 'text-white font-bold' : 'text-white/65'}`}>{x.l}</span>
               </button>
             ))
-            : STUDIO_FX_ORDER.map(i => ({ f: STUDIO_FX[i], i })).map(({ f, i }) => (
-              <button key={f} onClick={() => void pickFx(i)} className="shrink-0 w-[64px] flex flex-col items-center gap-1 active:scale-95 transition-transform">
-                <span className={`w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-[22px] transition-all ${fx === i ? 'bg-gradient-to-br from-violet-500 to-cyan-400 ring-2 ring-white scale-105 shadow-lg shadow-violet-500/40' : 'bg-white/10 ring-1 ring-white/15'}`}>{i === 0 ? '🚫' : (/^\p{Extended_Pictographic}/u.test(f) ? f.split(' ')[0] : f[0])}</span>
-                <span className={`text-[10.5px] truncate max-w-full ${fx === i ? 'text-white font-bold' : 'text-white/65'}`}>{/^\p{Extended_Pictographic}/u.test(f) ? f.split(' ').slice(1).join(' ') : f}</span>
-              </button>
-            ))}
+            : ftab === 'voice'
+              ? VOICES.map(vo => (
+                <button key={vo.id} onClick={() => setVoice(vo.id)} className="shrink-0 w-[64px] flex flex-col items-center gap-1 active:scale-95 transition-transform">
+                  <span className={`w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-[24px] transition-all ${voice === vo.id ? 'bg-gradient-to-br from-fuchsia-500 to-orange-400 ring-2 ring-white scale-105 shadow-lg shadow-fuchsia-500/40' : 'bg-white/10 ring-1 ring-white/15'}`}>{vo.e}</span>
+                  <span className={`text-[10.5px] truncate max-w-full ${voice === vo.id ? 'text-white font-bold' : 'text-white/65'}`}>{vo.n}</span>
+                </button>
+              ))
+              : ftab === 'tt'
+                ? GS.map((s, i) => (
+                  <button key={s.n} onClick={() => void pickGs(i)} className="shrink-0 w-[64px] flex flex-col items-center gap-1 active:scale-95 transition-transform">
+                    <span className={`w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-[24px] transition-all ${gs === i ? 'bg-gradient-to-br from-pink-500 to-cyan-400 ring-2 ring-white scale-105 shadow-lg shadow-pink-500/40' : 'bg-white/10 ring-1 ring-white/15'}`}>{s.e}</span>
+                    <span className={`text-[10.5px] truncate max-w-full ${gs === i ? 'text-white font-bold' : 'text-white/65'}`}>{s.n}</span>
+                  </button>
+                ))
+                : LENSES.map((l, i) => ({ l, i })).map(({ l, i }) => (
+                  <button key={l.n} onClick={() => void pickFx(i)} className="shrink-0 w-[64px] flex flex-col items-center gap-1 active:scale-95 transition-transform">
+                    <span className={`relative w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-[24px] transition-all ${fx === i ? 'bg-gradient-to-br from-violet-500 to-cyan-400 ring-2 ring-white scale-105 shadow-lg shadow-violet-500/40' : 'bg-white/10 ring-1 ring-white/15'}`}>{l.e}{l.v !== 'none' && <span className="absolute -bottom-1 -end-1 text-[11px] bg-black/70 rounded-full w-[18px] h-[18px] flex items-center justify-center">🎙️</span>}</span>
+                    <span className={`text-[10.5px] truncate max-w-full ${fx === i ? 'text-white font-bold' : 'text-white/65'}`}>{l.n}</span>
+                  </button>
+                ))}
         </div>
         <div className="grid grid-cols-3 items-center px-5">
           <div className="flex justify-start"><button onClick={() => { if (rec) return; setSheet(track ? 'trim' : 'lib'); }} className={`w-12 h-12 rounded-full flex items-center justify-center ${track ? 'bg-white text-black' : 'bg-white/15 text-white'}`} aria-label="موسيقى"><Music size={20} /></button></div>
@@ -12562,7 +13826,7 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
             </div>
           </div>
         </div>
-        {mode === 'video' && track && <p className="text-center text-[11px] text-white/70 mt-2">الموسيقى هتشتغل وانت بتصوّر، اتكلم معاها زي تيك توك</p>}
+        {mode === 'video' && track && <p className="text-center text-[11px] text-white/70 mt-2">الموسيقى هتشتغل وانت بتصوّر، واتكلم معاها براحتك</p>}
       </div>
       <input ref={devPick} type="file" accept="audio/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; if (f.size > 20 * 1024 * 1024) { setErr('حجم الموسيقى يجب أن لا يتجاوز 20 ميجابايت'); return; } setTrack({ url: URL.createObjectURL(f), name: f.name.replace(/\.[^.]+$/, ''), start: 0, end: 0, file: f }); setSheet('trim'); }} />
       {sheet && (
@@ -12580,6 +13844,7 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
           </div>
         </div>
       )}
+      {clBusy && <div className="absolute inset-0 z-50 bg-black/70 flex flex-col items-center justify-center gap-3 text-white"><RefreshCw size={28} className="animate-spin" /><span className="text-sm font-semibold">{clBusy}</span></div>}
       {shot && (
         <div className="absolute inset-0 z-40 bg-black flex flex-col">
           <div className="flex-1 min-h-0 flex items-center justify-center p-2">
@@ -12671,9 +13936,11 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
     if (videoOnly) {
       if (detectMediaKind(usable[0]) !== 'video') { setError('اختر ملف فيديو'); return; }
     } else if (media) {
+      for (const u of usable) startPreUpload(u, currentUser.id);
       setExtra(prev => [...prev, ...usable]); // an album: they all go into one post
       return;
     }
+    for (const u of usable) startPreUpload(u, currentUser.id);
     const file = usable[0];
     if (!videoOnly && usable.length > 1) setExtra(prev => [...prev, ...usable.slice(1)]);
     const fileKind = detectMediaKind(file);
@@ -12729,7 +13996,8 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
       let mediaUrl: string | null = null;
       let coverUrl: string | null = null;
       // Photos are shrunk first and everything uploads 3 at a time, so publishing is much faster.
-      const files: File[] = await Promise.all([...(media ? [media.file] : []), ...extra].map(shrinkPhoto));
+      const sources: File[] = [...(media ? [media.file] : []), ...extra];
+      const files: File[] = await Promise.all(sources.map(sf => (preUps.has(sf) ? Promise.resolve(sf) : shrinkPhoto(sf))));
       const pcts = files.map(() => 0);
       const results: string[] = new Array(files.length);
       let nextIdx = 0;
@@ -12737,6 +14005,12 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
         while (nextIdx < files.length) {
           const i = nextIdx++;
           const f = files[i];
+          const pre = preUps.get(sources[i]);
+          if (pre) { // already travelling (or arrived) since the moment it was picked
+            const r = await Promise.race([pre.run, new Promise<null>(res => ctl.signal.addEventListener('abort', () => res(null), { once: true }))]);
+            if (r && !r.error && r.path) { pcts[i] = 100; trackJob(jobId, Math.round(pcts.reduce((x, y) => x + y, 0) / files.length)); uploaded.push(r.path); results[i] = kanPublicUrl(POST_MEDIA_BUCKET, r.path); continue; }
+            if (ctl.signal.aborted) throw new Error('upload aborted');
+          }
           const p = kanPath(`${currentUser.id}/${crypto.randomUUID()}.${MEDIA_EXT[f.type] ?? safeExt(f.name)}`, f.size);
           const { error: upErr } = await uploadWithProgress(POST_MEDIA_BUCKET, p, f, f.type || 'application/octet-stream', '31536000', pct => {
             pcts[i] = pct;
@@ -12864,7 +14138,7 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
         <div className="rounded-3xl bg-gray-900 border border-gray-800 px-5 py-12 text-center">
           <div className="mx-auto w-20 h-20 rounded-full bg-gradient-to-br from-violet-600 to-cyan-500 flex items-center justify-center"><Camera size={36} className="text-white" /></div>
           <h3 className="mt-4 text-white font-extrabold text-xl">ستوديو KIX</h3>
-          <p className="mt-2 text-sm text-gray-300 leading-6">صوّر صورة أو فيديو بفلاتر ألوان، وفلاتر وجه زي سناب شات، واختار مقطع موسيقى واتكلم معاه زي تيك توك.</p>
+          <p className="mt-2 text-sm text-gray-300 leading-6">صوّر صورة أو فيديو بفلاتر ألوان، وفلاتر وجه زي سناب شات، واختار مقطع موسيقى واتكلم معاه.</p>
           <button onClick={() => setStudioOpen(true)} className="mt-5 w-full py-3.5 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-bold text-base active:scale-[0.98] transition-transform flex items-center justify-center gap-2"><Camera size={20} />افتح الكاميرا</button>
         </div>
       ) : (
@@ -13087,38 +14361,16 @@ function rankByInterests<T extends { text: string; title?: string; media?: { nam
   return rankItems(list, uid, rankEnv(uid));
 }
 
-function SearchAI({ q, me, onPick }: { q: string; me: User; onPick: (w: string) => void }) {
-  const [ans, setAns] = useState('');
-  const [words, setWords] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  useEffect(() => { setAns(''); setWords([]); setErr(''); }, [q]);
-  const call = async (query: string) => {
-    const now = new Date();
-    const { data, error } = await supabase.functions.invoke('kan-ai', { body: { query, context: [], history: [], images: [], me: me.displayName, other: '', now: now.toISOString(), today: now.toLocaleString('ar-EG', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Africa/Cairo' }), timezone: 'Africa/Cairo', platform: 'KIX', creator: 'Khaled Sharaf', instructions: 'Speak naturally and freely in the user language, in your own style.' } });
-    if (error) throw new Error('ai');
-    return String((data as { response?: string } | null)?.response ?? '').trim();
-  };
-  const run = async (kind: 'ask' | 'words') => {
-    if (busy) return;
-    setBusy(true); setErr('');
-    try {
-      if (kind === 'ask') setAns(await call(q));
-      else setWords((await call('اكتب 8 كلمات بحث مرتبطة بمعنى: ' + q + ' (عربي وإنجليزي) مفصولة بفاصلة فقط بدون أي شرح')).split(/[,،\n]/).map(x => x.trim()).filter(x => x && x.length < 30).slice(0, 8));
-    } catch { setErr('KIX مش متاح دلوقتي، جرّب بعد شوية'); } finally { setBusy(false); }
-  };
-  return (
-    <div className="mb-4 rounded-2xl bg-gray-900 border border-violet-500/30 p-3">
-      <div className="flex gap-2">
-        <button onClick={() => void run('ask')} disabled={busy} className="flex-1 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 text-white text-sm font-bold disabled:opacity-60">🤖 اسأل KIX</button>
-        <button onClick={() => void run('words')} disabled={busy} className="flex-1 py-2 rounded-xl bg-white/10 text-white text-sm font-bold disabled:opacity-60">✨ بحث ذكي</button>
-      </div>
-      {busy && <div className="text-xs text-gray-400 mt-2 text-center">KIX بيفكر...</div>}
-      {err && <div className="text-xs text-red-400 mt-2 text-center">{err}</div>}
-      {ans && <p className="text-sm text-white mt-3 leading-6 whitespace-pre-wrap" dir="auto">{ans}</p>}
-      {words.length > 0 && <div className="flex flex-wrap gap-2 mt-3">{words.map(w => <button key={w} onClick={() => onPick(w)} className="px-3 py-1 rounded-full bg-violet-600/25 text-violet-200 text-xs font-semibold">{w}</button>)}</div>}
-    </div>
-  );
+// Smart fallback (automatic, no button): when nothing matches by name or by post text, KIX reads what people posted (captions, titles, tags, music) and picks the posts that match the meaning.
+async function smartFindPosts(term: string, pool: Post[], me: User): Promise<string[]> {
+  const items = pool.map(p => ({ id: p.id, t: `${p.title ?? ''} ${p.text ?? ''} ${p.music?.name ?? ''}`.replace(/\s+/g, ' ').trim().slice(0, 160) })).filter(x => x.t).slice(0, 80);
+  if (items.length === 0) return [];
+  const now = new Date();
+  const query = 'ابحث بالمعنى عن: "' + term + '". دي منشورات بصيغة (id | وصف). رجّع بس الـ id بتاع المنشورات المرتبطة بالمعنى مفصولة بفاصلة وبدون أي شرح. لو مفيش حاجة مرتبطة رجّع: none\n' + items.map(i => i.id + ' | ' + i.t).join('\n');
+  const { data, error } = await supabase.functions.invoke('kan-ai', { body: { query, context: [], history: [], images: [], me: me.displayName, other: '', now: now.toISOString(), today: now.toLocaleString('ar-EG', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Africa/Cairo' }), timezone: 'Africa/Cairo', platform: 'KIX', creator: 'Khaled Sharaf', instructions: 'Reply only with the requested ids separated by commas, or none.' } });
+  if (error) return [];
+  const ok = new Set(items.map(i => i.id));
+  return String((data as { response?: string } | null)?.response ?? '').split(/[\s,،|]+/).map(x => x.trim()).filter(x => ok.has(x)).slice(0, 20);
 }
 
 function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenProfile }: {
@@ -13133,6 +14385,8 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
   const [filter, setFilter] = useState<'all' | 'people' | 'posts' | 'reels' | 'videos'>('all');
   const [found, setFound] = useState<Post[]>([]);
   const [searching, setSearching] = useState(false);
+  const [smart, setSmart] = useState<Post[]>([]);
+  const [smartBusy, setSmartBusy] = useState(false);
   const term = query.trim();
   const lq = term.toLowerCase();
   const filtered = lq.length === 0 ? [] : users.filter(u =>
@@ -13159,9 +14413,32 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
     }, 700);
     return () => { off = true; window.clearTimeout(h); };
   }, [term]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Nothing by name / post text -> analyse what is posted, automatically.
+  const noDirect = term.length >= 2 && !searching && filtered.length === 0 && found.length === 0;
+  useEffect(() => {
+    setSmart([]);
+    if (!noDirect) { setSmartBusy(false); return; }
+    let off = false;
+    setSmartBusy(true);
+    void (async () => {
+      try {
+        let pool = [...posts].sort((a, b) => b.timestamp - a.timestamp);
+        const { data, error } = await supabase.from('posts').select(POST_SELECT).order('created_at', { ascending: false }).limit(80);
+        if (!error && data) { const have = new Set(pool.map(p => p.id)); pool = [...pool, ...(data as unknown as PostRow[]).map(rowToPost).filter(p => !have.has(p.id))].sort((a, b) => b.timestamp - a.timestamp); }
+        const ids = await smartFindPosts(term, pool, currentUser);
+        if (!off) setSmart(ids.map(id => pool.find(p => p.id === id)).filter((p): p is Post => !!p));
+      } catch { /* ignore */ } finally { if (!off) setSmartBusy(false); }
+    })();
+    return () => { off = true; };
+  }, [noDirect, term]); // eslint-disable-line react-hooks/exhaustive-deps
   const isReelP = (p: Post) => p.media?.type === 'video' && !p.isVideo;
-  const postResults = filter === 'people' ? [] : found.filter(p => filter === 'reels' ? isReelP(p) : filter === 'videos' ? !!p.isVideo : filter === 'posts' ? (!isReelP(p) && !p.isVideo) : true).slice(0, 30);
+  const baseResults = found.length > 0 ? found : smart;
+  const postResults = filter === 'people' ? [] : baseResults.filter(p => filter === 'reels' ? isReelP(p) : filter === 'videos' ? !!p.isVideo : filter === 'posts' ? (!isReelP(p) && !p.isVideo) : true).slice(0, 30);
   const showPeople = filter === 'all' || filter === 'people';
+  const trending = term.length >= 2 || filter === 'people' ? [] : posts
+    .filter(p => (p.media?.type === 'image' || p.media?.type === 'video') && (filter === 'reels' ? isReelP(p) : filter === 'videos' ? !!p.isVideo : filter === 'posts' ? (!isReelP(p) && !p.isVideo) : true))
+    .map(p => ({ p, s: p.likes.length * 2 + p.comments.length * 3 + p.bookmarks.length * 2 - (Date.now() - p.timestamp) / 864e5 }))
+    .sort((a, b) => b.s - a.s).slice(0, 36).map(x => x.p);
 
   const toggleFollow = makeToggleFollow(currentUser, setUsers);
 
@@ -13176,12 +14453,32 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
           <button key={k} onClick={() => setFilter(k)} className={`shrink-0 px-4 py-1.5 rounded-full text-sm font-medium ${filter === k ? 'bg-violet-600 text-white' : 'bg-gray-900 border border-gray-800 text-gray-300'}`}>{lb}</button>
         ))}
       </div>
-      {term.length >= 2 && <SearchAI q={term} me={currentUser} onPick={w => setQuery(w)} />}
       <div className="space-y-3">
-        {(!showPeople || filtered.length === 0) && postResults.length === 0 && (
+        {trending.length > 0 && (() => {
+          const tile = (p: Post, big: boolean, cls: string) => (
+            <button key={p.id} onClick={() => openPost(p.id)} className={`relative overflow-hidden bg-gray-900 active:opacity-80 ${cls}`}>
+              {p.media?.type === 'video' ? <VideoThumb post={p} /> : <img decoding="async" loading="lazy" src={p.coverUrl ?? p.media!.url} alt="" className="w-full h-full object-cover" />}
+              {p.media?.type === 'video' ? <Play size={big ? 20 : 14} fill="white" className="absolute top-1.5 right-1.5 text-white drop-shadow" /> : (p.extraMedia?.length ?? 0) > 0 ? <LayoutGrid size={big ? 20 : 14} className="absolute top-1.5 right-1.5 text-white drop-shadow" /> : null}
+            </button>
+          );
+          // Instagram Explore: every block of 6 is a square 3x3 grid with one big 2x2 tile (left, then right, ...) and 5 small ones, glued together.
+          const blocks: Post[][] = [];
+          for (let i = 0; i < trending.length; i += 6) blocks.push(trending.slice(i, i + 6));
+          return (
+            <div className="-mx-4">
+              <h3 className="text-white font-bold text-base mb-3 px-4">المنشورات الرائجة</h3>
+              <div className="flex flex-col gap-px bg-black" dir="ltr">
+                {blocks.map((blk, bi) => blk.length < 6
+                  ? <div key={bi} className="grid grid-cols-3 gap-px">{blk.map(p => tile(p, false, 'aspect-square'))}</div>
+                  : <div key={bi} className="grid grid-cols-3 grid-rows-3 gap-px aspect-square">{blk.map((p, i) => tile(p, i === 0, i === 0 ? `col-span-2 row-span-2 ${bi % 2 ? 'col-start-2 row-start-1' : ''}` : ''))}</div>)}
+              </div>
+            </div>
+          );
+        })()}
+        {(!showPeople || filtered.length === 0) && postResults.length === 0 && (term.length >= 2 || trending.length === 0) && (
           <div className="text-center py-8">
             <Users size={48} className="mx-auto text-gray-600 mb-3" />
-            <p className="text-gray-400">{term ? (searching ? 'بندوّر...' : 'لا توجد نتائج') : 'ابحث عن أي حاجة: أشخاص، منشورات، ريلز، فيديوهات أو هاشتاج'}</p>
+            <p className="text-gray-400">{term ? (searching ? 'بندوّر...' : smartBusy ? 'بحلّل المنشورات...' : 'لا توجد نتائج') : trending.length === 0 ? 'ابحث عن أي حاجة: أشخاص، منشورات، ريلز، فيديوهات أو هاشتاج' : ''}</p>
           </div>
         )}
         {showPeople && filtered.slice(0, filter === 'all' ? 5 : 30).map(user => {
@@ -13207,8 +14504,9 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
             </motion.div>
           );
         })}
+        {found.length === 0 && smart.length > 0 && <p className="text-center text-xs text-gray-500">نتائج من التحليل التلقائي للمنشورات</p>}
         {postResults.map(post => (
-          <PostCard key={post.id} post={post} setPosts={setFound} users={users} currentUser={currentUser} onOpenProfile={onOpenProfile} />
+          <PostCard key={post.id} post={post} setPosts={found.length > 0 ? setFound : setSmart} users={users} currentUser={currentUser} onOpenProfile={onOpenProfile} />
         ))}
         {searching && postResults.length > 0 && <p className="text-center text-xs text-gray-500 py-2">بندوّر أكتر...</p>}
       </div>
@@ -14185,6 +15483,7 @@ function SettingsTab({ currentUser, setUsers }: {
       </div>
       <InstallCard />
       <PlaybackSettings uid={currentUser.id} />
+      <AnimationSettings uid={currentUser.id} />
       <NotificationSettings />
       <AccountsCard currentUser={currentUser} />
       <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => { void (async () => { await detachPush(); forgetAccount(currentUser.id); await supabase.auth.signOut(); })(); }} className="w-full py-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 font-medium flex items-center justify-center gap-2">
@@ -14364,7 +15663,6 @@ function MessagesTab({ currentUser, users, conversations, setConversations, grou
       {convMenu && (() => {
         const u = users.find(x => x.id === convMenu);
         if (!u) return null;
-        const blocked = kanBlocks.mine.has(u.id);
         return createPortal(
           <div className="fixed inset-0 z-[200] flex items-end justify-center bg-black/60" onClick={() => setConvMenu(null)}>
             <div dir={DIR} onClick={e => e.stopPropagation()} className="w-full max-w-md bg-gray-900 border-t border-gray-800 rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -14373,7 +15671,6 @@ function MessagesTab({ currentUser, users, conversations, setConversations, grou
                 <div className="font-bold text-white truncate">{u.displayName}</div>
               </div>
               <button onClick={async () => { setConvMenu(null); if (await kanConfirm('مسح المحادثة من عندك بس؟ الطرف التاني هيفضل شايفها.')) clearChatForMe(currentUser.id, u.id); }} className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-white/5 text-white text-sm"><Trash2 size={18} className="text-gray-300" /> مسح المحادثة من عندي</button>
-              <button onClick={async () => { setConvMenu(null); if (!blocked && !(await kanConfirm('حظر هذا الحساب؟ لن يتمكن من مراسلتك ورؤية منشوراتك.'))) return; await setBlocked(currentUser.id, u.id, !blocked); }} className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-white/5 text-sm" style={{ color: blocked ? '#fff' : '#f87171' }}><BlockIcon size={18} /> {blocked ? 'إلغاء الحظر' : 'حظر'}</button>
               <button onClick={() => setConvMenu(null)} className="w-full mt-1 py-3 rounded-xl bg-white/5 text-gray-200 text-sm font-semibold">إلغاء</button>
             </div>
           </div>,
@@ -16435,24 +17732,47 @@ function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen,
   );
 }
 
-function GamePicker({ onClose, onInvite }: { onClose: () => void; onInvite: (at: number, tc: number) => void }) {
+function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose: () => void; onInvite: (at: number, tc: number) => void }) {
   const [step, setStep] = useState<'list' | 'time'>('list');
   const [pick, setPick] = useState<'now' | '15' | '60' | 'custom'>('now');
   const [custom, setCustom] = useState('');
   const [tc, setTc] = useState(10);
   const at = pick === 'now' ? Date.now() : pick === 'custom' ? (custom ? new Date(custom).getTime() : 0) : Date.now() + Number(pick) * 60000;
   const chip = (on: boolean) => `px-3.5 py-2 rounded-full text-sm font-semibold ${on ? 'bg-white text-black' : 'bg-white/10 text-white'}`;
-  return createPortal(
-    <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/60" onClick={onClose}>
-      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-gray-900 border border-white/10 p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]" onClick={e => e.stopPropagation()} dir="rtl">
-        <div className="flex items-center justify-between mb-3"><h3 className="text-white font-bold">{step === 'list' ? 'العب مع صاحبك' : 'إعدادات المباراة'}</h3><button onClick={onClose} className="p-1.5 text-gray-400" aria-label="إغلاق"><X size={18} /></button></div>
+  const soon: { e: string; n: string; g: string }[] = [{ e: '❌⭕', n: 'إكس أو', g: 'from-sky-500/30 to-indigo-500/20' }, { e: '🎲', n: 'طاولة', g: 'from-amber-500/30 to-orange-500/20' }, { e: '🃏', n: 'كوتشينة', g: 'from-rose-500/30 to-pink-500/20' }];
+  const body = (
+    <div className="h-full flex flex-col" dir="rtl">
+      <div className="flex items-center justify-between px-4 pt-3 pb-2 shrink-0">
+        <div className="flex items-center gap-2">
+          <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-fuchsia-500 to-purple-600 flex items-center justify-center shadow-lg shadow-fuchsia-900/40"><Gamepad2 size={18} color="#fff" /></span>
+          <h3 className="text-white font-extrabold">{step === 'list' ? 'متجر الألعاب' : 'إعدادات المباراة'}</h3>
+        </div>
+        <button onClick={onClose} className="p-1.5 text-gray-400 hover:text-white" aria-label="إغلاق"><X size={18} /></button>
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
         {step === 'list' ? (
-          <div className="grid grid-cols-2 gap-2.5">
-            <button onClick={() => setStep('time')} className="rounded-2xl bg-gradient-to-br from-violet-600/30 to-cyan-500/20 ring-1 ring-violet-400/40 p-4 text-center active:scale-95"><div className="text-4xl">♟️</div><div className="mt-1 text-white font-bold text-sm">شطرنج</div></button>
-            {['❌⭕ إكس أو', '🎲 طاولة', '🃏 كوتشينة'].map(n => <div key={n} className="rounded-2xl bg-white/5 p-4 text-center opacity-50"><div className="text-white text-sm font-bold">{n}</div><div className="text-[11px] text-gray-400 mt-1">قريبًا</div></div>)}
+          <div className="space-y-3">
+            <motion.button initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05, duration: 0.3, ease: 'easeOut' }} onClick={() => setStep('time')} className="relative w-full overflow-hidden rounded-3xl bg-gradient-to-br from-violet-600 via-fuchsia-600 to-cyan-500 p-4 text-start active:scale-[0.98] transition-transform shadow-lg shadow-violet-900/40">
+              <span className="absolute -top-8 -end-8 w-32 h-32 rounded-full bg-white/15 blur-2xl" />
+              <motion.span animate={{ y: [0, -6, 0], rotate: [0, -4, 0] }} transition={{ repeat: Infinity, duration: 2.6, ease: 'easeInOut' }} className="absolute top-3 end-4 text-6xl drop-shadow-lg">♟️</motion.span>
+              <span className="relative block text-[11px] font-bold text-white/80">لعبة اليوم · لاعبين اتنين</span>
+              <span className="relative block text-2xl font-extrabold text-white mt-1">شطرنج</span>
+              <span className="relative block text-xs text-white/80 mt-0.5">تحدّى صاحبك على مباراة في الشات</span>
+              <span className="relative inline-flex mt-3 px-5 py-1.5 rounded-full bg-white text-black text-sm font-extrabold">العب</span>
+            </motion.button>
+            <p className="text-xs font-bold text-gray-400 pt-1">قريبًا</p>
+            <div className="grid grid-cols-3 gap-2.5">
+              {soon.map((g, i) => (
+                <motion.div key={g.n} initial={{ opacity: 0, y: 18, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ delay: 0.15 + i * 0.07, duration: 0.28, ease: 'easeOut' }} className={`rounded-2xl bg-gradient-to-br ${g.g} ring-1 ring-white/10 p-3 text-center opacity-80`}>
+                  <div className="text-3xl">{g.e}</div>
+                  <div className="mt-1 text-white text-xs font-bold">{g.n}</div>
+                  <div className="text-[10px] text-gray-400 mt-0.5">قريبًا</div>
+                </motion.div>
+              ))}
+            </div>
           </div>
         ) : (
-          <div>
+          <motion.div initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.2 }}>
             <p className="text-xs text-gray-400 mb-2">امتى تبدأ؟</p>
             <div className="flex flex-wrap gap-2 mb-3">
               {([['now', 'دلوقتي'], ['15', 'بعد 15 دقيقة'], ['60', 'بعد ساعة'], ['custom', 'وقت محدد']] as const).map(([k, l]) => <button key={k} onClick={() => setPick(k)} className={chip(pick === k)}>{l}</button>)}
@@ -16464,11 +17784,19 @@ function GamePicker({ onClose, onInvite }: { onClose: () => void; onInvite: (at:
             </div>
             <button disabled={pick === 'custom' && !custom} onClick={() => onInvite(Math.max(at, Date.now()), tc)} className="w-full py-2.5 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-bold disabled:opacity-40 active:scale-[0.98]">إرسال الدعوة</button>
             <button onClick={() => setStep('list')} className="w-full mt-2 py-2 text-xs text-gray-400">رجوع</button>
-          </div>
+          </motion.div>
         )}
       </div>
-    </div>,
-    document.body,
+    </div>
+  );
+  // Phone: a panel in the keyboard's place. Desktop: a full-height panel beside the messages.
+  if (mode === 'dock') return (
+    <motion.div onPointerDown={e => { if (!(e.target as HTMLElement).closest('input')) e.preventDefault(); }} initial={{ y: 70, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 70, opacity: 0 }} transition={{ type: 'spring', damping: 26, stiffness: 280 }} className="md:hidden -mx-4 -mb-2 mt-2 h-[min(52vh,390px)] rounded-t-3xl bg-gray-900 border-t border-white/10 overflow-hidden pb-[env(safe-area-inset-bottom)]">{body}</motion.div>
+  );
+  return (
+    <motion.aside initial={{ width: 0, opacity: 0 }} animate={{ width: 380, opacity: 1 }} exit={{ width: 0, opacity: 0 }} transition={{ type: 'spring', damping: 30, stiffness: 260 }} className="hidden md:block shrink-0 h-full overflow-hidden border-s border-white/10 bg-gray-950">
+      <div className="w-[380px] h-full">{body}</div>
+    </motion.aside>
   );
 }
 
@@ -16800,6 +18128,14 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   const stickerStart = false; // stickers now live only inside the emoji panel (its stickers tab)
   const lastTap = useRef<{ id: string; t: number }>({ id: '', t: 0 });
   const inputRef = useRef<HTMLInputElement>(null);
+  // Reacting / opening a message's actions must not close the keyboard: if the input had focus when they opened, take it back whenever it is dropped with nothing else focused.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || (!reactingTo && !activeMsgId) || document.activeElement !== el) return;
+    const back = (e: FocusEvent) => { if (!e.relatedTarget) window.setTimeout(() => el.focus({ preventScroll: true }), 0); };
+    el.addEventListener('focusout', back);
+    return () => el.removeEventListener('focusout', back);
+  }, [reactingTo, activeMsgId]);
   const [recording, setRecording] = useState(false);
   const [showBgPicker, setShowBgPicker] = useState(false);
   const [showCallMenu, setShowCallMenu] = useState(false);
@@ -16813,6 +18149,16 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     : kanBlocks.theirs.has(chatUser.id) ? 'لا يمكنك مراسلة هذا الحساب.'
     : chatUser.whoCanMessage === 'nobody' || (chatUser.whoCanMessage === 'followers' && !chatUser.following.includes(currentUser.id)) ? 'هذا الحساب لا يستقبل رسائل منك.' : '';
   const [showGames, setShowGames] = useState(false);
+  // The store gives way to the emoji panel / + menu, and on a phone to the keyboard.
+  useEffect(() => { if (emojiOpen || toolsOpen) setShowGames(false); }, [emojiOpen, toolsOpen]);
+  useEffect(() => {
+    if (!showGames) return;
+    const el = inputRef.current;
+    if (!el) return;
+    const h = () => { if (window.matchMedia('(max-width: 767px)').matches) setShowGames(false); };
+    el.addEventListener('focus', h);
+    return () => el.removeEventListener('focus', h);
+  }, [showGames]);
   const [openGid, setOpenGid] = useState<string | null>(null);
   const games = useMemo(() => collectGames(messages, currentUser.id, chatUser.id), [messages, currentUser.id, chatUser.id]);
   const openGame = games.find(x => x.g === openGid) ?? null;
@@ -17268,7 +18614,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
 
   return (
     <div className="fixed left-0 right-0 z-[70] flex justify-center bg-gray-950" style={{ top: vp.top, height: vp.height }}>
-    <div className={`flex flex-col h-full w-full ${getBgClass()}`} style={!bg || bg.type !== 'gradient' ? getBgStyle() : {}}>
+    <div className={`flex flex-col h-full w-full min-w-0 ${getBgClass()}`} style={!bg || bg.type !== 'gradient' ? getBgStyle() : {}}>
       {editing && (
         <EditTextModal
           title="تعديل الرسالة"
@@ -17299,7 +18645,6 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
               : <div className="text-xs text-gray-500">@{chatUser.username}</div>}
           </div>
         </button>
-        {showGames && <GamePicker onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}
         {openGame && <ChessGame game={openGame} games={games} meId={currentUser.id} me={currentUser} other={chatUser} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={messages.filter(m => m.text && !parseGame(m.text) && !parseVote(m.text) && !parsePoll(m.text) && m.timestamp >= openGame.ts).slice(-4)} onChat={t => void send({ text: t })} />}
         <div className="relative flex items-center shrink-0">
           <div className="relative">
@@ -17517,7 +18862,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                   />
                 )}
                 {activeMsgId === msg.id && (
-                  <div data-msg-ui className={`${ACT_BAR} ${isMine ? 'flex-row-reverse' : ''}`} onClick={e => e.stopPropagation()} onMouseDown={keepKb}>
+                  <div data-msg-ui className={`${ACT_BAR} ${isMine ? 'flex-row-reverse' : ''}`} onClick={e => e.stopPropagation()} onPointerDown={keepKb} onMouseDown={keepKb}>
                     <button
                       onClick={() => setReactingTo(prev => (prev === msg.id ? null : msg.id))}
                       className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"
@@ -17679,7 +19024,8 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
               </motion.button>
             )}
           </div>
-          <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
           {emojiOpen && <EmojiPicker key={stickerStart ? 's' : 'e'} docked onPick={insertEmoji} onClose={() => setEmojiOpen(false)} startOnStickers={stickerStart} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
         </div>
@@ -17696,6 +19042,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
         />
       )}
     </div>
+    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
     </div>
   );
 }
