@@ -1499,7 +1499,7 @@ function putBlob(url: string, blob: Blob, headers: Record<string, string>, onByt
     const xhr = new XMLHttpRequest();
     if (signal) { if (signal.aborted) { reject(new Error('upload aborted')); return; } signal.addEventListener('abort', () => xhr.abort(), { once: true }); }
     xhr.open('PUT', url);
-    xhr.timeout = 180000; // a stalled connection fails (and is retried) instead of hanging forever
+    xhr.timeout = 300000; // a stalled connection fails (and is retried) instead of hanging forever
     xhr.ontimeout = () => reject(new Error('network error'));
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = e => { if (e.lengthComputable) onBytes(e.loaded); };
@@ -1524,23 +1524,30 @@ async function uploadToB2(
     } else {
       const init = await b2Call<{ uploadId: string }>({ action: 'mp_init', bucket, path, contentType, cacheControl: cc });
       uploadId = init.uploadId;
-      const partSize = B2_PART_MB * 1024 * 1024;
+      const partSize = (file.size > 2048 * 1024 * 1024 ? B2_PART_MB * 2 : B2_PART_MB) * 1024 * 1024; // 16 MB parts for multi-GB files: half the round trips
       const count = Math.ceil(file.size / partSize);
       const loaded = new Array<number>(count).fill(0);
       const etags: { n: number; etag: string }[] = [];
       let next = 0;
+      let failed = false;
       let allUrls: string[] | null = null;
       try {
-        const r = await b2Call<{ urls: string[] }>({ action: 'mp_parts', bucket, path, uploadId, parts: Array.from({ length: count }, (_, k) => k + 1) });
-        if (Array.isArray(r.urls) && r.urls.length === count) allUrls = r.urls;
+        // The signer returns at most 200 links per call, so ask in batches of 200 (one oversized call came back short, and then every part needed its own round trip).
+        const got: string[] = [];
+        for (let k = 0; k < count; k += 200) {
+          const r = await b2Call<{ urls: string[] }>({ action: 'mp_parts', bucket, path, uploadId, parts: Array.from({ length: Math.min(200, count - k) }, (_, j) => k + j + 1) });
+          if (!Array.isArray(r.urls)) throw new Error('bad parts');
+          got.push(...r.urls);
+        }
+        if (got.length === count) allUrls = got;
       } catch { /* fall back to one signature per part */ }
       const worker = async () => {
-        while (next < count && !signal?.aborted) {
+        while (next < count && !signal?.aborted && !failed) {
           const i = next++;
           const n = i + 1;
           const chunk = file.slice(i * partSize, Math.min(file.size, (i + 1) * partSize));
           let lastErr: unknown = null;
-          for (let attempt = 0; attempt < 4 && !signal?.aborted; attempt++) {
+          for (let attempt = 0; attempt < 6 && !signal?.aborted; attempt++) {
             try {
               const partUrl = allUrls?.[i] ?? (await b2Call<{ urls: string[] }>({ action: 'mp_parts', bucket, path, uploadId, parts: [n] })).urls[0];
               loaded[i] = 0;
@@ -1551,7 +1558,7 @@ async function uploadToB2(
               break;
             } catch (e) { lastErr = e; await new Promise(r => setTimeout(r, 800 * (attempt + 1))); }
           }
-          if (lastErr) throw lastErr;
+          if (lastErr) { failed = true; throw lastErr; }
         }
         if (signal?.aborted) throw new Error('upload aborted');
       };
@@ -1573,7 +1580,7 @@ async function uploadWithProgress(
   onProgress?: (pct: number) => void, signal?: AbortSignal,
 ): Promise<{ error: Error | null }> {
   let last = await uploadWithProgressOnce(bucket, path, file, contentType, cacheControl, onProgress, signal);
-  for (let i = 1; i < 3 && last.error && !signal?.aborted && !/aborted|too large/i.test(last.error.message); i++) {
+  for (let i = 1; i < 3 && last.error && !signal?.aborted && !/aborted|too large/i.test(last.error.message) && !(isB2(path) && file.size > 10 * 1024 * 1024); i++) { // big multipart uploads already retry each part; never restart a multi-GB file from zero
     await new Promise(r => setTimeout(r, 700 * i));
     last = await uploadWithProgressOnce(bucket, path, file, contentType, cacheControl, onProgress, signal);
     if (last.error && /already exists|Duplicate|\b409\b/i.test(last.error.message)) { onProgress?.(100); return { error: null }; }
@@ -2265,7 +2272,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
     try {
       const { data, error: fnError } = await supabase.functions.invoke('kan-ai', {
         body: {
-          query: (sendFromVideo ? '[الصور المرفقة لقطات متتالية من فيديو واحد] ' : '') + (q || 'حلّل الصورة وقولّي إيه فيها') + (live && !chatQ ? `\n[تعليمات: النهاردة ${now.toISOString().slice(0, 10)}. دوّر على النت وافتح صفحات المصادر وتأكد من الرقم من أكتر من مصدر قبل ما ترد، واذكر المصدر وتاريخ آخر تحديث.]` : ''),
+          query: (sendFromVideo ? '[الصور المرفقة لقطات متتالية من فيديو واحد] ' : '') + (q || 'حلّل الصورة وقولّي إيه فيها') + (postCtx && sendImgs.length === 0 && postCtx.caption ? ` (عنوان المنشور: ${postCtx.caption.slice(0, 200)})` : '') + (live && !chatQ ? `\n[تعليمات: النهاردة ${now.toISOString().slice(0, 10)}. دوّر على النت وافتح صفحات المصادر وتأكد من الرقم من أكتر من مصدر قبل ما ترد، واذكر المصدر وتاريخ آخر تحديث.]` : ''),
           mode,
           context,
           stats,
@@ -2278,6 +2285,8 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
           timezone: 'Africa/Cairo',
           platform: 'KIX',
           creator: 'Khaled Sharaf',
+          caption: postCtx?.caption ?? '',
+          frames: sendFromVideo && !screenShots,
           chat_key: chatKey,
           online: true,
           realtime: true,
@@ -10149,6 +10158,25 @@ function EditPostSheet({ post, setPosts, onClose }: { post: Post; setPosts: Reac
   );
 }
 
+// Public "Ask KIX" button (same look as its sibling buttons) so videos and reels don't hide it inside the three-dots menu.
+function AskKixButton({ post, author, currentUser, variant }: { post: Post; author: User; currentUser: User; variant: 'rail' | 'pill' | 'chip' }) {
+  const [open, setOpen] = useState(false);
+  if (!post.media || (post.media.type !== 'video' && post.media.type !== 'image')) return null;
+  const cls = variant === 'rail'
+    ? 'p-1.5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)] text-white active:scale-90'
+    : variant === 'chip'
+      ? 'absolute top-2 right-2 w-8 h-8 rounded-full flex items-center justify-center text-white bg-black/55 active:scale-90'
+      : 'px-4 py-2 bg-gradient-to-r from-violet-600/25 to-cyan-500/20 border border-violet-400/30 rounded-full text-sm text-white flex items-center gap-2 active:scale-95 transition-transform';
+  return (
+    <>
+      <button onClick={e => { e.stopPropagation(); setOpen(true); }} onPointerDown={swallow} className={cls} aria-label="اسأل KIX">
+        <Sparkles size={variant === 'rail' ? 24 : variant === 'chip' ? 15 : 16} color="#fff" />{variant === 'pill' && ' اسأل KIX'}
+      </button>
+      {open && <KanAIModal messages={[]} me={currentUser} other={author} chatKey={`post_${post.id}`} postCtx={{ id: post.id, kind: post.media.type === 'video' ? 'video' : 'image', url: post.media.url, caption: [post.title, post.text].filter(Boolean).join(' — '), author: author.displayName }} onClose={() => setOpen(false)} onUseReply={() => undefined} />}
+    </>
+  );
+}
+
 function PostMenu({ post, author, currentUser, setPosts, saved, onToggleSave, dark = false }: {
   post: Post; author: User; currentUser: User;
   setPosts: React.Dispatch<React.SetStateAction<Post[]>>;
@@ -10433,6 +10461,7 @@ function ReelItem({ post, author, users, setUsers, currentUser, muted, onToggleM
         <button onClick={() => setShareOpen(true)} className="p-1.5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.7)] text-white active:scale-90" aria-label={t('مشاركة')}>
           <Share2 size={23} />
         </button>
+        <AskKixButton post={post} author={author} currentUser={currentUser} variant="rail" />
         <PostMenu post={post} author={author} currentUser={currentUser} setPosts={setPosts} saved={isSaved} onToggleSave={() => void toggleSave()} dark />
       </div>
 
@@ -10759,7 +10788,7 @@ function VideoThumb({ post }: { post: Post }) {
   );
 }
 
-function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { post: Post; author: User; onOpen: () => void; saved: boolean; onSave: () => void; onChannel: () => void; subs: number }) {
+function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs, currentUser, setPosts }: { post: Post; author: User; onOpen: () => void; saved: boolean; onSave: () => void; onChannel: () => void; subs: number; currentUser?: User; setPosts?: React.Dispatch<React.SetStateAction<Post[]>> }) {
   const resume = (() => { try { return Number(localStorage.getItem(`kan-pos:${(post.media?.url ?? '').split('?')[0].slice(-120)}`)) || 0; } catch { return 0; } })();
   return (
     <div onClick={onOpen} role="button" className="text-right group block w-full cursor-pointer">
@@ -10774,6 +10803,7 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
         <button onClick={e => { e.stopPropagation(); onSave(); }} aria-label="مشاهدة لاحقاً" className="absolute top-2 left-2 w-8 h-8 rounded-full flex items-center justify-center text-white bg-black/55">
           <BookmarkIcon size={15} color="#fff" fill={saved ? '#fff' : 'none'} />
         </button>
+        {currentUser && <AskKixButton post={post} author={author} currentUser={currentUser} variant="chip" />}
       </div>
       <div className="flex gap-2.5 mt-2">
         <button onClick={e => { e.stopPropagation(); onChannel(); }} aria-label="القناة"><Avatar userId={author.id} src={author.avatar} name={author.displayName} size="sm" /></button>
@@ -10782,6 +10812,7 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
           <button onClick={e => { e.stopPropagation(); onChannel(); }} className="text-xs text-gray-400 mt-0.5 hover:text-white truncate max-w-full block">{author.displayName} · {subs} مشترك</button>
           <div className="text-xs text-gray-500">{post.likes.length} إعجاب · {formatTime(post.timestamp)}</div>
         </div>
+        {currentUser && setPosts && <PostMenu post={post} author={author} currentUser={currentUser} setPosts={setPosts} saved={saved} onToggleSave={onSave} />}
       </div>
     </div>
   );
@@ -10862,6 +10893,7 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
             <button onClick={() => setShareOpen(true)} className="px-4 py-2 bg-gradient-to-r from-violet-600/25 to-cyan-500/20 border border-violet-400/30 rounded-full text-sm text-white flex items-center gap-2 active:scale-95 transition-transform">
               <Share2 size={16} color="#fff" /> مشاركة
             </button>
+            {author && <AskKixButton post={post} author={author} currentUser={currentUser} variant="pill" />}
             <button onClick={() => { void downloadFile(post.media!.url, post.media!.name || 'video.mp4'); }} className="px-4 py-2 bg-gray-900 border border-gray-800 rounded-full text-sm text-gray-300 flex items-center gap-2">
               <Download size={16} color="#fff" /> تحميل
             </button>
@@ -10872,6 +10904,7 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
               <Plus size={16} color="#fff" /> قائمة تشغيل
             </button>
             {plOpen && <PlaylistSheet pls={pls} postId={post.id} onToggle={onTogglePl} onCreate={onCreatePl} onClose={() => setPlOpen(false)} />}
+            {author && <PostMenu post={post} author={author} currentUser={currentUser} setPosts={setPosts} saved={wl.includes(post.id)} onToggleSave={() => onToggleWl(post.id)} />}
           </div>
           {post.text && (
             <div className="mt-3 bg-gray-900 border border-gray-800 rounded-xl p-3 text-sm text-gray-200 whitespace-pre-wrap"><PostText text={post.text} className="whitespace-pre-wrap" /></div>
@@ -10885,7 +10918,7 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
           <h2 className="text-white font-bold text-sm">المزيد من الفيديوهات</h2>
           {related.map(v => {
             const a = users.find(u => u.id === v.userId);
-            return a ? <VideoCard key={v.id} post={v} author={a} onOpen={() => onOpenRelated(v.id)} saved={wl.includes(v.id)} onSave={() => onToggleWl(v.id)} onChannel={() => onChannel(a.id)} subs={subsOf(a.id)} /> : null;
+            return a ? <VideoCard key={v.id} post={v} author={a} onOpen={() => onOpenRelated(v.id)} saved={wl.includes(v.id)} onSave={() => onToggleWl(v.id)} onChannel={() => onChannel(a.id)} subs={subsOf(a.id)} currentUser={currentUser} setPosts={setPosts} /> : null;
           })}
         </aside>
       )}
@@ -11896,7 +11929,7 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
       <div className={`grid grid-cols-1 min-[560px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6 ${vf === 'lib' && !channelUser ? 'hidden' : ''}`}>
         {shown.map(v => {
           const author = users.find(u => u.id === v.userId);
-          return author ? <VideoCard key={v.id} post={v} author={author} onOpen={() => openVid(v.id)} saved={wl.includes(v.id)} onSave={() => toggleWl(v.id)} onChannel={() => setChannel(author.id)} subs={subsOf(author.id)} /> : null;
+          return author ? <VideoCard key={v.id} post={v} author={author} onOpen={() => openVid(v.id)} saved={wl.includes(v.id)} onSave={() => toggleWl(v.id)} onChannel={() => setChannel(author.id)} subs={subsOf(author.id)} currentUser={currentUser} setPosts={setPosts} /> : null;
         })}
       </div>
       <div ref={sentinel} className="h-10 flex items-center justify-center text-xs text-gray-500 mt-4">
