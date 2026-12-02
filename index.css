@@ -225,7 +225,12 @@ header, nav { -webkit-backdrop-filter: none !important; backdrop-filter: none !i
 
 /* Weak phones: no endless animations, no background gradients, no shadows that repaint every frame. */
 @media (max-width: 767px) {
-  body { background-image: none; }
+  /* phones keep the violet -> cyan gradient glow (static, no animation) */
+  body { background-image: radial-gradient(34rem 18rem at 50% -6%, var(--kan-glow-a), transparent 65%), radial-gradient(22rem 16rem at 100% 6%, var(--kan-glow-b), transparent 65%); }
+  header { border-bottom: 1px solid rgba(255, 255, 255, 0.14); }
+  nav { border-top: 1px solid rgba(255, 255, 255, 0.14); }
+  html[data-theme='light'] header { border-bottom-color: rgba(15, 15, 26, 0.12); }
+  html[data-theme='light'] nav { border-top-color: rgba(15, 15, 26, 0.12); }
   .kan-fab, .kan-fab::after { animation: none; }
   * { -webkit-tap-highlight-color: transparent; }
 }
@@ -255,3 +260,9 @@ html[data-theme='light'] .kan-chip-on { background: #ffffff; color: #0f0f1a; box
 /* Soft, consistent motion everywhere: one easing curve, and only the properties that are cheap to animate. */
 [class*='transition'] { transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
 .transition-all { transition-property: color, background-color, border-color, opacity, box-shadow, transform; }
+
+/* Website build: the page itself can't be zoomed (images are zoomed inside the image viewer). */
+html, body { touch-action: pan-x pan-y; }
+
+/* Gradient palette tokens */
+:root { --kan-grad: linear-gradient(135deg, #7c3aed, #06b6d4); --kan-grad-soft: linear-gradient(135deg, rgba(124,58,237,.18), rgba(6,182,212,.12)); --kan-hairline: rgba(255,255,255,.14); }

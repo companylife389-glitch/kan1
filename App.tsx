@@ -1930,8 +1930,11 @@ function ImageViewer({ src, name, gallery, onClose }: { src: string; name?: stri
   const list: GalleryItem[] = gallery && gallery.length > 1 ? gallery : [{ src, name }];
   const [idx, setIdx] = useState(Math.max(0, list.findIndex(g => g.src === src)));
   const [zoomed, setZoomed] = useState(false);
+  const [sc, setSc] = useState(1);
+  const pz = useRef<{ d: number; s: number } | null>(null);
+  const gap2 = (ts: React.TouchList) => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY) || 1;
   const touch = useRef<{ x: number; y: number } | null>(null);
-  const go = (d: number) => { setZoomed(false); setIdx(i => Math.min(list.length - 1, Math.max(0, i + d))); };
+  const go = (d: number) => { setZoomed(false); setSc(1); setIdx(i => Math.min(list.length - 1, Math.max(0, i + d))); };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -1956,10 +1959,13 @@ function ImageViewer({ src, name, gallery, onClose }: { src: string; name?: stri
       </div>
       <div
         className={`relative flex-1 overflow-auto flex ${zoomed ? 'items-start justify-start' : 'items-center justify-center'}`}
-        onTouchStart={e => { touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }}
+        style={{ touchAction: 'pan-x pan-y' }}
+        onTouchStart={e => { if (e.touches.length === 2) { pz.current = { d: gap2(e.touches), s: sc }; touch.current = null; } else if (!pz.current) touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }}
+        onTouchMove={e => { if (e.touches.length === 2 && pz.current) setSc(Math.max(1, Math.min(5, (pz.current.s * gap2(e.touches)) / pz.current.d))); }}
         onTouchEnd={e => {
+          if (pz.current) { if (e.touches.length < 2) { pz.current = null; setSc(v => (v < 1.05 ? 1 : v)); } touch.current = null; return; }
           const t = touch.current; touch.current = null;
-          if (!t || zoomed) return;
+          if (!t || zoomed || sc > 1) return;
           const dx = e.changedTouches[0].clientX - t.x;
           const dy = e.changedTouches[0].clientY - t.y;
           if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
@@ -1974,6 +1980,7 @@ function ImageViewer({ src, name, gallery, onClose }: { src: string; name?: stri
             alt=""
             draggable={false}
             onClick={e => { e.stopPropagation(); setZoomed(z => !z); }}
+            style={sc > 1 ? { transform: `scale(${sc})`, transformOrigin: 'center' } : undefined}
             className={zoomed ? 'max-w-none cursor-zoom-out m-auto' : 'max-w-full max-h-full object-contain cursor-zoom-in'}
           />
         )}
@@ -2235,6 +2242,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   const ask = async (text: string, mode?: AIMode) => {
     const q = text.trim();
     if ((!q && imgs.length === 0) || loading || mediaBusy) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { setError('أنت أوفلاين دلوقتي. الذكاء الاصطناعي مش بيتصل بالنت غير لما التطبيق يبقى أونلاين.'); return; }
     const sendImgs = imgs;
     const sendFromVideo = fromVideo;
     let sid = activeId;
@@ -2252,7 +2260,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
     const stats = chatStatsText(messages, me, other, nameOf);
     // Search the web only when the question needs it (facts, stats, news, photos); chat-only questions answer faster without it.
     const live = /(سجل|أهداف|اهداف|جول|نتيجة|ماتش|مباراة|سعر|دولار|أخبار|اخبار|النهارد|امبارح|آخر|اخر |حالي|دلوقتي|مين|فين|امتى|كام|عدد|ترتيب|جدول|طقس|الجو|latest|today|score|price|stats|who|where|when|how many)/i.test(q) || /\d{4}/.test(q);
-    const needsWeb = sendImgs.length > 0 || live || !chatQ || !!screenShots || !!postCtx;
+    const needsWeb = true; // always search the live web (offline is blocked above)
     const now = new Date();
     try {
       const { data, error: fnError } = await supabase.functions.invoke('kan-ai', {
@@ -2271,12 +2279,14 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
           platform: 'KIX',
           creator: 'Khaled Sharaf',
           chat_key: chatKey,
+          online: true,
+          realtime: true,
           webSearch: needsWeb,
-          deepSearch: live,
+          deepSearch: mode !== 'summary' && mode !== 'analyze',
           grounding: needsWeb,
           temperature: 0.1,
           vision: sendImgs.length > 0,
-          fast: !needsWeb,
+          fast: false,
           instructions: KIX_PERSONA + KIX_RULES + KIX_SEARCH_FIRST + KIX_ACCURACY + ` The user's name is ${me.displayName}.` + (screenShots ? ' You are the personal super-assistant of the whole KIX app. The attached images are what is on the user\'s screen RIGHT NOW: the first is a screenshot of the app screen, and a following image (if any) is the full frame of the video playing on it. When the user says "ده" / "هنا" / "اللي قدامي" they mean what you see on that screen. Read every visible clue (captions, names, subtitles, logos, watermarks), search the web to identify what a video or image is (film, series, clip, place), and say "يبدو إنه من فيلم كذا" with your confidence. If the screenshot shows nothing useful, say so.' : '') + (postCtx ? ` The user opened you from a post by ${postCtx.author}${postCtx.caption ? ' with this caption/title: "' + postCtx.caption.slice(0, 500) + '"' : ''}; the attached images come from that post.` : '') + (stats ? '\n\nCHAT STATISTICS (exact numbers computed on the device from the messages loaded in this chat; when asked about the chat, its activity, who talks more, times, media or habits, use these numbers, add smart insights, and never invent numbers):\n' + stats : ''),
         },
       });
@@ -2654,28 +2664,27 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
   }, [uid]);
   return createPortal(
     <div data-kix-skip className="fixed inset-0 z-[175] pointer-events-none overflow-hidden">
-      {trail.length > 1 && (
+      {false && trail.length > 1 && ( // the drawing trail is never shown on screen (an accidental swipe leaves no mark)
         <svg className="absolute inset-0 w-full h-full">
-          <defs><linearGradient id="kixg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#8b5cf6" /><stop offset="1" stopColor="#22d3ee" /></linearGradient></defs>
-          <polyline points={gPath(trail, p => `${p.x},${p.y}`)} fill="none" stroke="url(#kixg)" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 8px #22d3ee)' }} />
+                    <polyline points={gPath(trail, p => `${p.x},${p.y}`)} fill="none" stroke="currentColor" className="text-white" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       )}
-      {miss && <div className="absolute left-1/2 -translate-x-1/2 bottom-28 px-4 py-2 rounded-full bg-gray-900/95 border border-cyan-400/30 text-sm text-cyan-100 shadow-xl">الرسمة مش مطابقة لأي إيماءة، جرّب تاني</div>}
+      {false && miss && <div className="absolute left-1/2 -translate-x-1/2 bottom-28 px-4 py-2 rounded-full bg-gray-900/95 border border-gray-700 text-sm text-white shadow-xl">الرسمة مش مطابقة لأي إيماءة، جرّب تاني</div>}
       {fx.map(f => {
         if (f.kind === 'hearts' || f.kind === 'stars') {
           const Ic = f.kind === 'hearts' ? Heart : Sparkles;
           return [0, 1, 2, 3, 4, 5].map(i => (
             <motion.span key={f.id + '-' + i} initial={{ opacity: 1, y: 0, x: 0, scale: 0.4 }} animate={{ opacity: 0, y: -150 - i * 16, x: (i - 2.5) * 28, scale: 1.15 }} transition={{ duration: 1.1, delay: i * 0.05, ease: 'easeOut' }} style={{ position: 'absolute', left: f.x - 13, top: f.y - 13 }}>
-              <Ic size={26} className={f.kind === 'hearts' ? 'text-rose-500 fill-rose-500' : 'text-cyan-300'} />
+              <Ic size={26} className={f.kind === 'hearts' ? 'text-white fill-white' : 'text-white'} />
             </motion.span>
           ));
         }
         if (f.kind === 'ripple') return (
-          <motion.span key={f.id} initial={{ opacity: 0.9, scale: 0.2 }} animate={{ opacity: 0, scale: 3 }} transition={{ duration: 1.1, ease: 'easeOut' }} className="absolute rounded-full border-4 border-cyan-300" style={{ left: f.x - 40, top: f.y - 40, width: 80, height: 80 }} />
+          <motion.span key={f.id} initial={{ opacity: 0.9, scale: 0.2 }} animate={{ opacity: 0, scale: 3 }} transition={{ duration: 1.1, ease: 'easeOut' }} className="absolute rounded-full border-4 border-white" style={{ left: f.x - 40, top: f.y - 40, width: 80, height: 80 }} />
         );
         return (
           <motion.div key={f.id} initial={{ opacity: 1, scale: 0.8 }} animate={{ opacity: 0, scale: 1.3 }} transition={{ duration: 1.2, ease: 'easeOut' }} style={{ position: 'absolute', left: f.x - 100, top: f.y - 100, width: 200, height: 200 }}>
-            <svg viewBox="-0.6 -0.6 1.2 1.2" className="w-full h-full"><polyline points={gPath(f.pts, p => `${p.x},${p.y}`)} fill="none" stroke="#22d3ee" strokeWidth="0.05" strokeLinecap="round" strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 0.05px #8b5cf6)' }} /></svg>
+            <svg viewBox="-0.6 -0.6 1.2 1.2" className="w-full h-full"><polyline points={gPath(f.pts, p => `${p.x},${p.y}`)} fill="none" stroke="currentColor" className="text-white" strokeWidth="0.05" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </motion.div>
         );
       })}
@@ -2802,19 +2811,19 @@ function GestureBoard({ uid, edit, onClose }: { uid: string; edit: KixGesture | 
     writeGestures(uid, edit ? list.map(g => (g.id === edit.id ? item : g)) : [...list, item]);
     onClose();
   };
-  const chip = (on: boolean) => `px-3 py-1.5 rounded-full text-[12.5px] ring-1 transition active:scale-95 ${on ? 'bg-violet-600 ring-violet-400 text-white' : 'bg-white/[0.05] ring-white/10 text-gray-300'}`;
+  const chip = (on: boolean) => `px-3 py-1.5 rounded-full text-[12.5px] ring-1 transition active:scale-95 ${on ? 'bg-gray-700 ring-gray-500 text-white' : 'bg-white/[0.05] ring-white/10 text-gray-300'}`;
   return (
     <SheetShell title={edit ? 'تعديل الإيماءة' : 'إيماءة جديدة'} onClose={onClose}>
       <div className="space-y-4 p-1">
         <div
-          className="relative mx-auto w-full max-w-[300px] aspect-square rounded-3xl bg-gray-950 ring-1 ring-cyan-400/30 overflow-hidden"
+          className="relative mx-auto w-full max-w-[300px] aspect-square rounded-3xl bg-gray-950 ring-1 ring-gray-700 overflow-hidden"
           style={{ touchAction: 'none' }}
           onPointerDown={e => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); const p = rel(e); cur.current = { t0: Date.now(), pts: [p] }; setPts([p]); setNorm(null); setMsg(''); }}
           onPointerMove={e => { const c = cur.current; if (!c) return; c.pts.push(rel(e)); setPts(c.pts.slice()); }}
           onPointerUp={up} onPointerCancel={up}
         >
           <svg viewBox="0 0 300 300" className="absolute inset-0 w-full h-full">
-            <polyline points={gPath(pts, p => `${p.x},${p.y}`)} fill="none" stroke="#22d3ee" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 6px #8b5cf6)' }} />
+            <polyline points={gPath(pts, p => `${p.x},${p.y}`)} fill="none" stroke="currentColor" className="text-white" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
           {pts.length === 0 && <div className="absolute inset-0 flex items-center justify-center text-sm text-gray-500 px-8 text-center">ارسم هنا بإصبعك (قلب، حرف، دايرة، أي شكل)</div>}
         </div>
@@ -2850,7 +2859,7 @@ function AnimationSettings({ uid }: { uid: string }) {
   const label = (arr: { id: string; label: string }[], id: string) => arr.find(x => x.id === id)?.label ?? id;
   return (
     <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-5">
-      <div className="flex items-center gap-2 text-white font-semibold"><Wand2 size={18} className="text-cyan-300" /> الأنيميشن</div>
+      <div className="flex items-center gap-2 text-white font-semibold"><Wand2 size={18} className="text-gray-300" /> الأنيميشن</div>
       <div className="flex items-center gap-3">
         <div className="flex-1 min-w-0">
           <div className="text-sm font-semibold text-white">أيقونة KIX AI</div>
@@ -2865,12 +2874,12 @@ function AnimationSettings({ uid }: { uid: string }) {
         </div>
         <Switch on={gOn} label="gestures" onChange={() => { const v = !gOn; setGOn(v); kixSet(KIX_GESTURES_ON, v ? '1' : '0'); }} />
       </div>
-      <button onClick={() => setBoard({ edit: null })} className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-medium flex items-center justify-center gap-2 active:scale-[0.98]"><Plus size={18} /> ارسم إيماءة جديدة</button>
+      <button onClick={() => setBoard({ edit: null })} className="w-full py-3 rounded-xl bg-gray-800 text-white font-medium flex items-center justify-center gap-2"><Plus size={18} /> ارسم إيماءة جديدة</button>
       {list.length > 0 && (
         <div className="space-y-2">
           {list.map(g => (
             <div key={g.id} className="flex items-center gap-3 p-3 rounded-2xl bg-white/[0.04] ring-1 ring-white/10">
-              <svg viewBox="-4 -4 48 48" className="w-11 h-11 shrink-0 rounded-xl bg-gray-950"><polyline points={gPath(g.pts, p => `${(p.x + 0.5) * 40},${(p.y + 0.5) * 40}`)} fill="none" stroke="#22d3ee" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <svg viewBox="-4 -4 48 48" className="w-11 h-11 shrink-0 rounded-xl bg-gray-950"><polyline points={gPath(g.pts, p => `${(p.x + 0.5) * 40},${(p.y + 0.5) * 40}`)} fill="none" stroke="currentColor" className="text-white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
               <div className="flex-1 min-w-0">
                 <div className="text-sm font-semibold text-white truncate">{g.name}</div>
                 <div className="text-xs text-gray-400 truncate">{label(G_ACTIONS, g.action)} · {label(G_EFFECTS, g.effect)}</div>
@@ -8312,6 +8321,17 @@ export default function App() {
   useEffect(() => { // keep fixed screens steady when the keyboard / browser bars move
     const m = document.querySelector('meta[name="viewport"]'); const c = m?.getAttribute('content') ?? '';
     if (m && !/interactive-widget/.test(c)) m.setAttribute('content', `${c || 'width=device-width, initial-scale=1'}, viewport-fit=cover, interactive-widget=resizes-visual`);
+    if (m && !/user-scalable/.test(m.getAttribute('content') ?? '')) m.setAttribute('content', `${m.getAttribute('content')}, maximum-scale=1, user-scalable=no`);
+    const noFill = (e: FocusEvent) => { // no password / payment / autofill bar above the keyboard
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && el.getAttribute('autocomplete') !== 'off') { el.setAttribute('autocomplete', 'off'); el.setAttribute('data-lpignore', 'true'); el.setAttribute('data-1p-ignore', 'true'); }
+    };
+    document.addEventListener('focusin', noFill);
+    const noZoom = (e: Event) => e.preventDefault(); // iOS Safari ignores user-scalable
+    const noWheel = (e: WheelEvent) => { if (e.ctrlKey) e.preventDefault(); };
+    document.addEventListener('gesturestart', noZoom); document.addEventListener('gesturechange', noZoom);
+    document.addEventListener('wheel', noWheel, { passive: false });
+    return () => { document.removeEventListener('focusin', noFill); document.removeEventListener('gesturestart', noZoom); document.removeEventListener('gesturechange', noZoom); document.removeEventListener('wheel', noWheel); };
   }, []);
   useEffect(() => {
     const t = window.setTimeout(() => setIntroDone(true), 1500);
@@ -9153,6 +9173,13 @@ function AuthScreen({ onRefresh, showLogin, setShowLogin }: {
               <label className="text-sm text-gray-400 mb-1 block">{t('اسم المستخدم')}</label>
               <input
                 dir="ltr"
+                name="kix-u"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
                 value={username}
                 onChange={e => setUsername(e.target.value)}
                 placeholder="username"
@@ -9215,7 +9242,15 @@ function AuthScreen({ onRefresh, showLogin, setShowLogin }: {
               <label className="text-sm text-gray-400 mb-1 block">{t('كلمة المرور')}</label>
               <div className="relative">
                 <input
-                  type={showPass ? 'text' : 'password'}
+                  type="text"
+                  name="kix-p"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  style={{ WebkitTextSecurity: showPass ? 'none' : 'disc' } as React.CSSProperties}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   onKeyDown={e => { if (e.key === 'Enter') (showLogin ? handleLogin : handleRegister)(); }}
@@ -14419,6 +14454,8 @@ async function smartFindPosts(term: string, pool: Post[], me: User): Promise<str
   return String((data as { response?: string } | null)?.response ?? '').split(/[\s,،|]+/).map(x => x.trim()).filter(x => ok.has(x)).slice(0, 20);
 }
 
+const shuffleSeed = (str: string): number => { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; };
+
 function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenProfile }: {
   users: User[];
   posts: Post[];
@@ -14427,6 +14464,7 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
   onStartChat: (userId: string) => void;
   onOpenProfile: (userId: string) => void;
 }) {
+  const seedRef = useRef(String(Math.random()));
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'people' | 'posts' | 'reels' | 'videos'>('all');
   const [found, setFound] = useState<Post[]>([]);
@@ -14483,8 +14521,8 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
   const showPeople = filter === 'all' || filter === 'people';
   const trending = term.length >= 2 || filter === 'people' ? [] : posts
     .filter(p => (p.media?.type === 'image' || p.media?.type === 'video') && (filter === 'reels' ? isReelP(p) : filter === 'videos' ? !!p.isVideo : filter === 'posts' ? (!isReelP(p) && !p.isVideo) : true))
-    .map(p => ({ p, s: p.likes.length * 2 + p.comments.length * 3 + p.bookmarks.length * 2 - (Date.now() - p.timestamp) / 864e5 }))
-    .sort((a, b) => b.s - a.s).slice(0, 40).map(x => x.p);
+    .sort((a, b) => b.likes.length - a.likes.length).slice(0, 80) // the most-liked posts...
+    .map(p => ({ p, r: shuffleSeed(p.id + seedRef.current) })).sort((a, b) => a.r - b.r).slice(0, 40).map(x => x.p); // ...in random order
 
   const toggleFollow = makeToggleFollow(currentUser, setUsers);
 
@@ -14511,7 +14549,7 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
           const blocks: Post[][] = [];
           for (let i = 0; i < trending.length; i += 5) blocks.push(trending.slice(i, i + 5));
           return (
-            <div className="-mx-4 max-w-xl mx-auto">
+            <div className="-mx-4 w-auto">
               <h3 className="text-white font-bold text-base mb-3 px-4">المنشورات الرائجة</h3>
               <div className="flex flex-col gap-0.5" dir="ltr">
                 {blocks.map((blk, bi) => blk.length < 5
@@ -15315,6 +15353,40 @@ function PrivacyPanel({ currentUser, setUsers, onClose }: { currentUser: User; s
   );
 }
 
+function AnimationEntry({ uid }: { uid: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} className="w-full bg-gray-900 border border-gray-800 rounded-2xl p-5 flex items-center gap-3 text-start">
+        <span className="w-10 h-10 shrink-0 rounded-full bg-gray-800 flex items-center justify-center"><Wand2 size={18} className="text-gray-300" /></span>
+        <span className="flex-1 min-w-0">
+          <span className="block text-sm font-semibold text-white">الأنيميشن و KIX AI</span>
+          <span className="block text-xs text-gray-400 mt-0.5">أيقونة KIX AI والإيماءات</span>
+        </span>
+        {DIR === 'rtl' ? <ChevronLeft size={18} className="text-gray-500" /> : <ChevronRight size={18} className="text-gray-500" />}
+      </button>
+      {open && <AnimationPanel uid={uid} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+// Plain full page (no motion, no colour), same idea as the privacy page.
+function AnimationPanel({ uid, onClose }: { uid: string; onClose: () => void }) {
+  useBackLayer(true, onClose);
+  return createPortal(
+    <div dir={DIR} className="fixed inset-0 z-[130] bg-gray-950 flex flex-col">
+      <div className="flex items-center gap-3 px-4 py-3 border-b border-gray-800">
+        <button onClick={onClose} className="p-1.5 text-gray-300" aria-label="رجوع">{DIR === 'rtl' ? <ChevronRight size={20} /> : <ChevronLeft size={20} />}</button>
+        <h3 className="font-bold text-white">الأنيميشن و KIX AI</h3>
+      </div>
+      <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <AnimationSettings uid={uid} />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function PrivacyEntry({ currentUser, setUsers }: { currentUser: User; setUsers: React.Dispatch<React.SetStateAction<User[]>> }) {
   const [open, setOpen] = useState(false);
   return (
@@ -15411,7 +15483,6 @@ function SettingsTab({ currentUser, setUsers }: {
   currentUser: User;
   setUsers: React.Dispatch<React.SetStateAction<User[]>>;
 }) {
-  const [stab, setStab] = useState<'main' | 'anim'>('main');
   const [theme, setThemeState] = useState<ThemeKey>(getTheme());
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [bio, setBio] = useState(currentUser.bio);
@@ -15461,14 +15532,10 @@ function SettingsTab({ currentUser, setUsers }: {
   return (
     <div className="px-4 py-4 space-y-4">
       <h2 className="text-xl font-bold text-white">{t('الإعدادات')}</h2>
-      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-gray-900 border border-gray-800">
-        {([['main', 'عام'], ['anim', 'الأنيميشن و KIX AI']] as const).map(([k, lb]) => (
-          <button key={k} onClick={() => setStab(k)} className={`py-2.5 rounded-xl text-sm font-semibold transition active:scale-95 ${stab === k ? 'bg-gradient-to-r from-violet-600 to-cyan-500 text-white shadow-lg shadow-violet-900/30' : 'text-gray-400 hover:text-white'}`}>{lb}</button>
-        ))}
-      </div>
-      {stab === 'anim' ? <AnimationSettings uid={currentUser.id} /> : (<>
+      <>
       <LangPicker />
       <PrivacyEntry currentUser={currentUser} setUsers={setUsers} />
+      <AnimationEntry uid={currentUser.id} />
       <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
         <div className="text-sm font-semibold text-white mb-1">{t('المظهر')}</div>
         <p className="text-xs text-gray-400 mb-3">اختر الثيم الذي يريحك</p>
@@ -15541,7 +15608,7 @@ function SettingsTab({ currentUser, setUsers }: {
       <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => { void (async () => { await detachPush(); forgetAccount(currentUser.id); await supabase.auth.signOut(); })(); }} className="w-full py-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 font-medium flex items-center justify-center gap-2">
         <LogOut size={18} /> {t('تسجيل الخروج')}
       </motion.button>
-      </>)}
+      </>
     </div>
   );
 }
