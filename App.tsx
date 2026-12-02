@@ -2501,7 +2501,7 @@ type GPt = { x: number; y: number };
 interface KixGesture { id: string; name: string; pts: GPt[]; action: string; effect: string }
 const G_N = 48;
 const G_ACTIONS: { id: string; label: string }[] = [
-  { id: 'ai', label: 'فتح KIX AI' }, { id: 'feed', label: 'الرئيسية' }, { id: 'reels', label: 'ريلز' }, { id: 'videos', label: 'فيديوهات' },
+  { id: 'fab', label: 'إظهار أيقونة KIX AI' }, { id: 'ai', label: 'فتح KIX AI' }, { id: 'feed', label: 'الرئيسية' }, { id: 'reels', label: 'ريلز' }, { id: 'videos', label: 'فيديوهات' },
   { id: 'messages', label: 'الرسائل' }, { id: 'search', label: 'البحث' }, { id: 'create', label: 'نشر' }, { id: 'profile', label: 'حسابي' },
   { id: 'settings', label: 'الإعدادات' }, { id: 'top', label: 'أعلى الصفحة' }, { id: 'effect', label: 'أنيميشن بس' },
 ];
@@ -2572,7 +2572,13 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
         setFx(f => [...f, { id, kind: g.effect, x: c.x, y: c.y, pts: g.pts }]);
         window.setTimeout(() => setFx(f => f.filter(x => x.id !== id)), 1500);
       }
-      if (g.action === 'ai') window.dispatchEvent(new Event('kix-open-ai'));
+      if (g.action === 'fab') {
+        // the icon pops up right where the shape was drawn
+        const W = window.innerWidth, H = window.innerHeight;
+        const np = { x: Math.min(1, Math.max(0, (c.x - 26) / (W - 52))), y: Math.min(1, Math.max(0, (c.y - 26) / (H - 52))) };
+        kixSet(KIX_FAB_POS, JSON.stringify(np)); kixSet(KIX_FAB_HIDDEN, '0');
+        window.dispatchEvent(new CustomEvent('kix-fab-change', { detail: 'pop' }));
+      } else if (g.action === 'ai') window.dispatchEvent(new Event('kix-open-ai'));
       else if (g.action === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
       else if (g.action !== 'effect') goRef.current(g.action);
     };
@@ -2652,6 +2658,7 @@ function KixFloatingAI({ me }: { me: User }) {
   const [shots, setShots] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
+  const [pop, setPop] = useState(false);
   const [, bump] = useState(0);
   const st = useRef<{ sx: number; sy: number; moved: boolean } | null>(null);
   const openRef = useRef<() => void>(() => undefined);
@@ -2663,7 +2670,11 @@ function KixFloatingAI({ me }: { me: User }) {
     setShots(s);
   };
   useEffect(() => {
-    const a = () => setHidden(kixGet(KIX_FAB_HIDDEN) === '1');
+    const a = (e: Event) => {
+      setHidden(kixGet(KIX_FAB_HIDDEN) === '1');
+      try { const p = JSON.parse(kixGet(KIX_FAB_POS) ?? ''); if (p && typeof p.x === 'number') setPos(p); } catch { /* keep */ }
+      if ((e as CustomEvent).detail === 'pop') { setPop(true); window.setTimeout(() => setPop(false), 500); }
+    };
     const b = () => openRef.current();
     const r = () => bump(x => x + 1);
     window.addEventListener('kix-fab-change', a); window.addEventListener('kix-open-ai', b); window.addEventListener('resize', r);
@@ -2699,7 +2710,7 @@ function KixFloatingAI({ me }: { me: User }) {
             if (s.moved) setDrag({ x: clamp(e.clientX - SIZE / 2, 0, W - SIZE), y: clamp(e.clientY - SIZE / 2, 0, H - SIZE), over: e.clientY > H - 120 && Math.abs(e.clientX - W / 2) < 64 });
           }}
           onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)}
-          className={`fixed z-[150] rounded-full flex items-center justify-center bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 shadow-lg shadow-violet-900/50 ring-2 ring-white/20 ${drag ? 'scale-110' : 'active:scale-95'} transition-transform`}
+          className={`fixed z-[158] rounded-full flex items-center justify-center bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 shadow-lg shadow-violet-900/50 ring-2 ring-white/20 ${drag || pop ? 'scale-125' : 'active:scale-95'} transition-transform duration-300`}
           style={{ left: cur.x, top: cur.y, width: SIZE, height: SIZE, touchAction: 'none' }}
         >
           {busy ? <RefreshCw size={22} className="text-white animate-spin" /> : <Sparkles size={24} className="text-white" />}
@@ -2727,7 +2738,7 @@ function GestureBoard({ uid, edit, onClose }: { uid: string; edit: KixGesture | 
   const [pts, setPts] = useState<GPt[]>(() => (edit ? edit.pts.map(toBoard) : []));
   const [norm, setNorm] = useState<GPt[] | null>(edit ? edit.pts : null);
   const [name, setName] = useState(edit?.name ?? '');
-  const [action, setAction] = useState(edit?.action ?? 'ai');
+  const [action, setAction] = useState(edit?.action ?? 'fab');
   const [effect, setEffect] = useState(edit?.effect ?? 'shape');
   const [msg, setMsg] = useState('');
   const cur = useRef<{ t0: number; pts: GPt[] } | null>(null);
@@ -2815,7 +2826,7 @@ function AnimationSettings({ uid }: { uid: string }) {
       <div className="flex items-center gap-3">
         <div className="flex-1 min-w-0">
           <div className="text-sm font-semibold text-white">الإيماءات</div>
-          <p className="text-xs text-gray-400 mt-0.5">ارسم الشكل بإصبعين في أي مكان (أو Alt + السحب بالماوس) فتتنفّذ وظيفته.</p>
+          <p className="text-xs text-gray-400 mt-0.5">ارسم الشكل بإصبعين في أي مكان (أو Alt + السحب بالماوس): الأيقونة تظهر مكان رسمتك، تحرّكها وتخفيها من السلة اللي تحت.</p>
         </div>
         <Switch on={gOn} label="gestures" onChange={() => { const v = !gOn; setGOn(v); kixSet(KIX_GESTURES_ON, v ? '1' : '0'); }} />
       </div>
@@ -12974,7 +12985,7 @@ function colorFaceFx(ctx: CanvasRenderingContext2D, c: HTMLCanvasElement, fx: nu
     }
   }
 }
-function drawFaceFx(ctx: CanvasRenderingContext2D, fx: number, lm: FaceLm, g: FaceGeo, now: number) {
+function drawFaceFxGeo(ctx: CanvasRenderingContext2D, fx: number, lm: FaceLm, g: FaceGeo, now: number) {
   type Pt = { x: number; y: number };
   const P = (i: number): Pt => { const l = lm[i]; let x = g.ox + l.x * g.vw * g.sc; if (g.mirror) x = g.CW - x; return { x, y: g.oy + l.y * g.vh * g.sc }; };
   const mid = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
