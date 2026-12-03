@@ -19,3 +19,8 @@ html[data-kb="1"] .kix-bottom-nav { transform: translateY(110%); visibility: hid
 @media (pointer: coarse) { html[data-typing="1"] .kix-bottom-nav { transform: translateY(110%); visibility: hidden; pointer-events: none; transition: none !important; } }
 /* Boxes that follow the keyboard (chat, comments, KIX AI) must move with it, never glide behind it. */
 [style*="--kix-v"] { transition: none !important; }
+
+/* Smooth keyboard: while it opens, closes or the emoji / sticker panel swaps with it, nothing else animates or blurs,
+   so the phone only has to move the one box that follows the keyboard. */
+html[data-kb="1"] *, html[data-typing="1"] * { transition: none !important; animation-duration: .01ms !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+[style*="--kix-v"] { will-change: height, transform; contain: layout paint; }

@@ -124,9 +124,9 @@ textarea:focus {
 /* ============ Themes ============
    KIX Theme is the default (the palette above). Light and Dark re-map the same variables, so every screen follows. */
 html[data-theme='dark'] {
-  --color-gray-50: #f2f2f7;  --color-gray-100: #e5e5ea; --color-gray-200: #d1d1d6; --color-gray-300: #c7c7cc;
-  --color-gray-400: #aeaeb2; --color-gray-500: #8e8e93; --color-gray-600: #48484a; --color-gray-700: #2c2c2e;
-  --color-gray-800: #1c1c1e; --color-gray-900: #121212; --color-gray-950: #000000;
+  --color-gray-50: #f4f4fb;  --color-gray-100: #e8e8f4; --color-gray-200: #d3d3e6; --color-gray-300: #c4c4dc;
+  --color-gray-400: #a9a9c8; --color-gray-500: #8d8db0; --color-gray-600: #3f3f63; --color-gray-700: #26264a;
+  --color-gray-800: #181832; --color-gray-900: #0f0f22; --color-gray-950: #08081a;
   --kan-glow-a: transparent; --kan-glow-b: transparent;
   color-scheme: dark;
 }
@@ -187,16 +187,9 @@ html[data-theme='light'] .seg-pill { display: none; }
 .text-xs, [class*='text-[9px]'], [class*='text-[10px]'], [class*='text-[11px]'], [class*='text-[12px]'] { font-weight: 500; }
 
 
-/* Dark theme, Instagram style: no card boxes, just content on black with a hairline between posts. */
-html[data-theme='dark'] .post-card,
-html[data-theme='dark'] [class~='bg-gray-900'][class~='border-gray-800'][class~='rounded-2xl'] {
-  background: transparent;
-  border-color: transparent;
-  border-bottom: 1px solid #1c1c1e;
-  border-radius: 0;
-  box-shadow: none;
-}
-html[data-theme='dark'] header, html[data-theme='dark'] nav { background-color: rgba(0, 0, 0, 0.92) !important; }
+/* Flat social-app look: no card boxes and no lines between posts (all themes). */
+.post-card { background: transparent !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+html[data-theme='dark'] header, html[data-theme='dark'] nav { background-color: rgba(8, 8, 26, 0.96) !important; }
 
 
 /* Smoothness: GPU-friendly scrolling, instant tap response, cheaper offscreen rendering. */
@@ -227,10 +220,7 @@ header, nav { -webkit-backdrop-filter: none !important; backdrop-filter: none !i
 @media (max-width: 767px) {
   /* phones keep the violet -> cyan gradient glow (static, no animation) */
   body { background-image: radial-gradient(34rem 18rem at 50% -6%, var(--kan-glow-a), transparent 65%), radial-gradient(22rem 16rem at 100% 6%, var(--kan-glow-b), transparent 65%); }
-  header { border-bottom: 1px solid rgba(255, 255, 255, 0.14); }
-  nav { border-top: 1px solid rgba(255, 255, 255, 0.14); }
-  html[data-theme='light'] header { border-bottom-color: rgba(15, 15, 26, 0.12); }
-  html[data-theme='light'] nav { border-top-color: rgba(15, 15, 26, 0.12); }
+  header, nav { border-color: transparent !important; }
   .kan-fab, .kan-fab::after { animation: none; }
   * { -webkit-tap-highlight-color: transparent; }
 }
@@ -286,7 +276,7 @@ html, body { touch-action: pan-x pan-y; }
    Popups, sheets and menus (anything fixed / absolute) are left alone. Colours are unchanged. */
 [class~='bg-gray-900'][class~='border-gray-800']:is([class~='rounded-2xl'], [class~='rounded-xl'], [class~='rounded-3xl']):not(.fixed, .fixed *, .absolute, .absolute *) {
   background: transparent;
-  border-width: 0 0 1px 0;
+  border-width: 0;
   border-radius: 0;
   box-shadow: none;
 }
@@ -294,3 +284,11 @@ html, body { touch-action: pan-x pan-y; }
 /* Stable on every device: the page never scrolls sideways and fills the real screen height. */
 html, body { overflow-x: clip; }
 #root { min-height: 100dvh; }
+
+/* No hairlines on bars, rows and dividers either (popups/inputs keep their borders). */
+header, nav, .post-card *, [class*='divide-gray-800'] > * { border-color: transparent !important; }
+[class*='border-b'][class*='border-gray-800']:not(input, textarea, .fixed *), [class*='border-t'][class*='border-gray-800']:not(input, textarea, .fixed *) { border-color: transparent !important; }
+
+/* No grey/white separator lines anywhere in the feed. */
+hr, [class*='divide-gray'] > * + * { border-color: transparent !important; border-width: 0 !important; }
+[class*='border-gray-800']:not(input, textarea, select, button, .fixed, .fixed *) { border-color: transparent !important; }

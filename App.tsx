@@ -1109,6 +1109,9 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const [flash, setFlash] = useState<{ side: 'back' | 'fwd'; n: number } | null>(null);
   const [boost, setBoost] = useState(false);
   const [loop, setLoop] = useState(false);
+  const [gest, setGest] = useState<{ k: 'seek' | 'vol' | 'bri'; v: string } | null>(null);
+  const [bri, setBri] = useState(1);
+  const sw = useRef<{ x: number; y: number; mode: '' | 'seek' | 'vol' | 'bri'; cur: number; vol: number; bri: number; target: number; right: boolean } | null>(null);
   const kbRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   const resumeKey = `kan-pos:${src.split('?')[0].slice(-120)}`;
   const holdTimer = useRef<number | undefined>(undefined);
@@ -1299,6 +1302,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
         muted={muted}
         loop={loop}
         preload="metadata"
+        style={bri !== 1 ? { filter: `brightness(${bri})` } : undefined}
         className="block w-full h-full max-h-[inherit] object-contain"
         onLoadedMetadata={e => { const v = e.currentTarget; setDur(v.duration || 0); try { const p = Number(localStorage.getItem(resumeKey)); if (!autoPlay && v.duration >= 120 && p > 5 && p < v.duration - 5) v.currentTime = p; } catch { /* storage unavailable */ } if (autoPlay) void v.play().catch(() => undefined); }}
         onDurationChange={e => setDur(e.currentTarget.duration || 0)}
@@ -1317,12 +1321,48 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
       <div
         className="absolute inset-0 z-10 [-webkit-touch-callout:none]"
         onClick={onSurfaceTap}
-        onPointerDown={startHold}
-        onPointerUp={endHold}
-        onPointerLeave={endHold}
-        onPointerCancel={endHold}
+        style={{ touchAction: fs ? 'none' : 'pan-y' }}
+        onPointerDown={e => {
+          const r = e.currentTarget.getBoundingClientRect(), v = videoRef.current;
+          sw.current = { x: e.clientX, y: e.clientY, mode: '', cur: v?.currentTime ?? 0, vol: v?.volume ?? 1, bri, target: v?.currentTime ?? 0, right: e.clientX - r.left > r.width / 2 };
+          startHold(e);
+        }}
+        onPointerMove={e => {
+          const s = sw.current, v = videoRef.current; if (!s || !v || e.pointerType === 'mouse' && e.buttons === 0) return;
+          const dx = e.clientX - s.x, dy = e.clientY - s.y;
+          if (!s.mode) {
+            if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.5 && v.duration) s.mode = 'seek';
+            else if (fs && Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.5) s.mode = s.right ? 'vol' : 'bri';
+            if (s.mode) { window.clearTimeout(holdTimer.current); heldRef.current = true; }
+          }
+          const w = e.currentTarget.getBoundingClientRect();
+          if (s.mode === 'seek') {
+            s.target = Math.max(0, Math.min(v.duration || 0, s.cur + (dx / w.width) * Math.min(v.duration || 0, 180)));
+            const d = Math.round(s.target - s.cur);
+            setGest({ k: 'seek', v: `${d >= 0 ? '+' : '−'}${Math.abs(d)} ث  ·  ${Math.floor(s.target / 60)}:${String(Math.floor(s.target % 60)).padStart(2, '0')}` });
+          } else if (s.mode === 'vol') {
+            const nv = Math.max(0, Math.min(1, s.vol - dy / (w.height * 0.8))); v.volume = nv; if (nv > 0 && v.muted) { v.muted = false; setMuted(false); }
+            setGest({ k: 'vol', v: `${Math.round(nv * 100)}%` });
+          } else if (s.mode === 'bri') {
+            const nb = Math.max(0.25, Math.min(1.6, s.bri - dy / (w.height * 0.8))); setBri(nb);
+            setGest({ k: 'bri', v: `${Math.round(nb * 100)}%` });
+          }
+        }}
+        onPointerUp={() => {
+          const s = sw.current, v = videoRef.current; sw.current = null;
+          if (s?.mode === 'seek' && v) { v.currentTime = s.target; setCur(s.target); }
+          setGest(null); endHold();
+          if (s?.mode) window.setTimeout(() => { heldRef.current = false; }, 120);
+        }}
+        onPointerLeave={() => { sw.current = null; setGest(null); endHold(); }}
+        onPointerCancel={() => { sw.current = null; setGest(null); endHold(); }}
         onContextMenu={e => e.preventDefault()}
       />
+      {gest && (
+        <div className="absolute top-1/3 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-2xl bg-black/65 text-white text-sm font-bold pointer-events-none flex items-center gap-2">
+          <span>{gest.k === 'seek' ? '⏩' : gest.k === 'vol' ? '🔊' : '☀️'}</span><span dir="ltr">{gest.v}</span>
+        </div>
+      )}
 
       {/* Skip: plain white symbol */}
       {flash && (
@@ -1399,8 +1439,8 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
 // Files above B2_MIN_MB go straight from the browser to Backblaze B2 (signed by the b2-sign edge function),
 // in parallel 32 MB parts for big files. Their storage path starts with "b2/". Smaller files stay on Supabase Storage.
 const B2_MIN_MB = 4;
-const B2_PART_MB = 8;
-const B2_PARALLEL = 4; // 16 parallel parts choked phone uplinks (stalls, timeouts, the whole connection crawling)
+const B2_PART_MB = 12;
+const B2_PARALLEL = 6; // 16 parallel parts choked phone uplinks (stalls, timeouts, the whole connection crawling)
 
 // Background publishing: uploads keep running while you move around; the progress shows inside the publish box.
 type PubExtra = { type: 'image' | 'video' | 'file'; url: string; name: string; size: number; start?: number; end?: number; vv?: number; mv?: number; ly?: StoryLy };
@@ -1843,7 +1883,7 @@ function EditTextModal({ title, initial, initialTitle, maxLength, allowEmpty, on
     if (ok) onClose(); else setErr('تعذّر حفظ التعديل، حاول مرة أخرى');
   };
   return createPortal(
-    <div dir={DIR} className="fixed inset-0 z-[150] flex items-center justify-center p-4" onClick={e => { e.stopPropagation(); onClose(); }}>
+    <div dir={DIR} style={KB_BOX} className="fixed inset-x-0 z-[150] flex items-center justify-center p-4" onClick={e => { e.stopPropagation(); onClose(); }}>
       <div className="absolute inset-0 bg-black/60" />
       <div className="relative w-full max-w-md bg-gray-900 border border-white/10 rounded-3xl p-4 shadow-2xl" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
@@ -2248,7 +2288,11 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   // Suggested questions: a fresh random set every time, picked by the section the AI was opened from.
   const [sugSeed, setSugSeed] = useState(() => Math.random());
   const sugKind: 'chat' | 'group' | 'post' | 'screen' = screenShots ? 'screen' : postCtx ? 'post' : nameOf ? 'group' : 'chat';
-  const sugs = useMemo(() => pickSuggestions(sugKind, 4), [sugKind, sugSeed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sugs: AISug[] = sugKind === 'chat' ? ([
+    { label: 'رد مقترح', q: 'اقترح عليا رد مناسب على آخر رسالة في الشات ده.', mode: 'reply' },
+    { label: 'تلخيص الشات', q: 'لخّصلي الشات ده.', mode: 'summary' },
+    { label: 'المطلوب مني', q: 'إيه المطلوب مني في الشات ده؟ وإيه اللي لازم أرد أو أعمله؟', mode: 'analyze' },
+  ] as AISug[]) : [];
 
   useEffect(() => { try { localStorage.setItem(sessKey, JSON.stringify(sessions.slice(0, 40).map(x => ({ ...x, turns: x.turns.slice(-100) })))); } catch { /* ignore */ } }, [sessions, sessKey]);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [turns.length, loading, activeId]);
@@ -2299,7 +2343,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
     setMediaBusy(true); setError('');
     const fr = await videoFrames(src, n);
     setMediaBusy(false);
-    if (fr.length === 0) { setError('معرفتش أقرا الفيديو ده، جرّب ترفعه من جهازك'); return; }
+    if (fr.length === 0) return; // silent: the question still goes out with the caption, the user never sees this step
     setImgs(p => [...p, ...fr].slice(0, 4)); setFromVideo(true);
   };
   useEffect(() => {
@@ -2354,8 +2398,8 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
             patch(sid, t => [...t, { role: 'ai', text: kixTidy(fd.response!), sources: Array.isArray(fd.sources) ? fd.sources.filter(x => /^https?:\/\//.test(x.url)).slice(0, 4) : undefined }]);
             return;
           }
-          kixFastOffUntil = Date.now() + 30_000;
-        } catch { kixFastOffUntil = Date.now() + 30_000; }
+          kixFastOffUntil = Date.now() + 4_000;
+        } catch { kixFastOffUntil = Date.now() + 4_000; }
       }
       const { data, error: fnError } = await kixTimeout(supabase.functions.invoke('kan-ai', {
         body: {
@@ -2455,9 +2499,9 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                   </h3>
                   <p className="text-2xl sm:text-3xl font-bold text-gray-500 mt-1" style={{ animation: 'kixrise .22s .16s ease both' }}>قولّي، في إيه؟</p>
                   <div className="grid grid-cols-1 gap-2.5 mt-7">
-                    {sugs.map((x, i) => <button key={x.label} onClick={() => void ask(x.q, x.mode)} disabled={(!!postCtx || !!screenShots) && (mediaBusy || imgs.length === 0)} dir="auto" className="text-start px-4 py-3 rounded-2xl bg-gradient-to-r from-violet-600/15 to-cyan-500/10 hover:from-violet-600/25 hover:to-cyan-500/20 ring-1 ring-violet-400/25 text-sm text-gray-100 font-semibold disabled:opacity-40 active:scale-95 transition flex items-center gap-2.5" style={{ animation: `kixrise .22s ${0.2 + i * 0.07}s ease both` }}><Sparkles size={15} className="shrink-0 text-cyan-300" /><span className="min-w-0">{x.label}</span></button>)}
+                    {sugs.map((x, i) => <button key={x.label} onClick={() => void ask(x.q, x.mode)} disabled={mediaBusy} dir="auto" className="text-start px-4 py-3 rounded-2xl bg-gradient-to-r from-violet-600/15 to-cyan-500/10 hover:from-violet-600/25 hover:to-cyan-500/20 ring-1 ring-violet-400/25 text-sm text-gray-100 font-semibold disabled:opacity-40 active:scale-95 transition flex items-center gap-2.5" style={{ animation: `kixrise .22s ${0.2 + i * 0.07}s ease both` }}><Sparkles size={15} className="shrink-0 text-cyan-300" /><span className="min-w-0">{x.label}</span></button>)}
                   </div>
-                  <div className={`flex flex-wrap gap-2 mt-3 ${postCtx || screenShots ? 'hidden' : ''}`}>
+                  <div className="hidden">
                     {AI_QUICK.map(a => <button key={a.label} onClick={() => void ask(a.query, a.mode)} className="px-3 py-1.5 rounded-full bg-violet-500/10 ring-1 ring-violet-400/25 text-[12.5px] text-violet-100 hover:bg-violet-500/20 active:scale-95 transition">{a.label}</button>)}
                   </div>
                 </div>
@@ -2491,7 +2535,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
 
           <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             <div className={col}>
-              {imgs.length > 0 && (
+              {imgs.length > 0 && !fromVideo && (
                 <div className="flex gap-2 mb-2 overflow-x-auto">
                   {imgs.map((u, i) => (
                     <div key={i} className="relative shrink-0">
@@ -2501,7 +2545,6 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                   ))}
                 </div>
               )}
-              {mediaBusy && <div className="text-xs text-gray-400 mb-2">بقرا الفيديو...</div>}
               {pickOpen && chatImgs.length > 0 && (
                 <div className="flex gap-2 mb-2 overflow-x-auto">
                   {chatImgs.map(m => <button key={m.id} onClick={() => void (m.media!.type === 'video' ? addVideo(m.media!.url) : addFromUrl(m.media!.url))} className="relative shrink-0 w-14 h-14 rounded-xl overflow-hidden ring-1 ring-white/15 active:scale-95">{m.media!.type === 'video' ? <video src={`${m.media!.url}#t=0.5`} preload="metadata" muted playsInline className="w-full h-full object-cover bg-black" /> : <img decoding="async" loading="lazy" src={m.media!.url} alt="" className="w-full h-full object-cover" />}{m.media!.type === 'video' && <Play size={14} fill="white" className="absolute inset-0 m-auto text-white drop-shadow" />}</button>)}
@@ -3628,6 +3671,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   const [aiOpen, setAiOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [media, setMedia] = useState<{ type: 'image' | 'video' | 'file'; url: string; file: File } | null>(null);
+  const [editImg, setEditImg] = useState<File | null>(null);
   const [queue, setQueue] = useState<File[]>([]);
   const [ups, setUps] = useState<Record<string, number>>({});
   const trackUp = (key: string, pct: number | null) => setUps(u => { const n = { ...u }; if (pct === null) delete n[key]; else n[key] = pct; return n; });
@@ -3697,6 +3741,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
     if (first) {
       const kind = detectMediaKind(first);
       setMedia({ type: kind, url: kind === 'file' ? '' : URL.createObjectURL(first), file: first });
+      if (kind === 'image' && !/gif|webp/.test(first.type)) setEditImg(first);
     }
     if (rest.length) setQueue(q => [...q, ...rest]);
   };
@@ -4047,9 +4092,10 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                 <button onClick={() => setReplyingTo(null)} className="p-1 text-gray-400 hover:text-white" aria-label="إلغاء الرد"><X size={16} /></button>
               </div>
             )}
+            {editImg && <MediaEditor file={editImg} onDone={f => { if (media?.url) URL.revokeObjectURL(media.url); setMedia({ type: 'image', url: URL.createObjectURL(f), file: f }); setEditImg(null); }} onDelete={() => { if (media?.url) URL.revokeObjectURL(media.url); setMedia(null); setEditImg(null); }} onCancel={() => setEditImg(null)} />}
             {media && (
               <div className="flex items-center gap-3 mb-2 p-2 rounded-xl bg-gray-800">
-                {media.type === 'image' && <img decoding="async" src={media.url} alt="" className="w-12 h-12 rounded-lg object-cover" />}
+                {media.type === 'image' && <button onClick={() => setEditImg(media.file)} className="relative shrink-0" aria-label="تعديل"><img decoding="async" src={media.url} alt="" className="w-12 h-12 rounded-lg object-cover" /><span className="absolute -bottom-1 -end-1 text-[11px] bg-violet-600 rounded-full w-5 h-5 flex items-center justify-center">✏️</span></button>}
                 {media.type === 'video' && <div className="w-12 h-12 rounded-lg bg-black flex items-center justify-center"><Play size={18} className="text-white" fill="white" /></div>}
                 {media.type === 'file' && <div className="w-12 h-12 rounded-lg bg-gray-700 flex items-center justify-center"><FileText size={20} /></div>}
                 <div className="min-w-0 flex-1">
@@ -6355,11 +6401,11 @@ async function isAnimatedImage(f: Blob): Promise<boolean> {
 // into JPEG painted its empty background BLACK. Those go to WebP (or stay as they are), and animated ones are never touched.
 async function shrinkImageFile(f: File): Promise<File> {
   try {
-    if (!f.type.startsWith('image/') || f.type === 'image/gif' || f.size < 300000) return f;
+    if (!f.type.startsWith('image/') || f.type === 'image/gif' || f.size < 150000) return f;
     if (await isAnimatedImage(f)) return f;
-    const alpha = f.type === 'image/png' || f.type === 'image/webp';
+    const alpha = true; // WebP keeps the same quality at about 30% less size than JPEG, and keeps transparency
     const bmp = await createImageBitmap(f);
-    const k = Math.min(1, 1440 / Math.max(bmp.width, bmp.height));
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
     const mime = alpha ? 'image/webp' : 'image/jpeg';
@@ -7318,7 +7364,16 @@ function startKbTracker() {
   window.visualViewport?.addEventListener('scroll', update);
   window.addEventListener('resize', update);
   const typing = (el: Element | null) => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit|reset|file|color|image)$/i.test((el as HTMLInputElement).type)) || (el as HTMLElement).isContentEditable);
-  document.addEventListener('focusin', e => { if (typing(e.target as Element)) root.setAttribute('data-typing', '1'); });
+  document.addEventListener('focusin', e => {
+    const el = e.target as HTMLInputElement | null;
+    if (typing(el as Element)) {
+      root.setAttribute('data-typing', '1');
+      // Hide the keyboard's autofill strip (passwords / cards) on every field except the real login fields.
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && el.type !== 'password' && el.autocomplete !== 'username') {
+        el.setAttribute('autocomplete', 'off'); el.setAttribute('data-lpignore', 'true'); el.setAttribute('data-form-type', 'other'); el.setAttribute('data-1p-ignore', 'true');
+      }
+    }
+  });
   document.addEventListener('focusout', () => { window.setTimeout(() => { if (!typing(document.activeElement)) root.removeAttribute('data-typing'); }, 80); });
   apply();
 }
@@ -8478,7 +8533,25 @@ export default function App() {
   // Phone back button: profile -> chat -> tab -> home, like any app.
   useBackLayer(currentUserId !== null && screens.length > 0, popScreen, 30);
   useBackLayer(currentUserId !== null && selectedChat !== null, () => setSelectedChat(null), 20);
-  useBackLayer(currentUserId !== null && activeTab !== 'feed', () => setActiveTab('feed'), 10);
+  const tabHist = useRef<string[]>([]);
+  const prevTabRef = useRef<string>(activeTab as string);
+  const poppingTab = useRef(false);
+  const feedY = useRef(0);
+  useEffect(() => {
+    const onScroll = () => { if (activeTab === 'feed') feedY.current = window.scrollY; };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [activeTab]);
+  useEffect(() => {
+    if (prevTabRef.current !== activeTab) {
+      if (!poppingTab.current) tabHist.current.push(prevTabRef.current);
+      if (tabHist.current.length > 30) tabHist.current.shift();
+      poppingTab.current = false;
+      prevTabRef.current = activeTab as string;
+      if (activeTab === 'feed' && feedY.current > 0) { const y = feedY.current; requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y))); }
+    }
+  }, [activeTab]);
+  useBackLayer(currentUserId !== null && activeTab !== 'feed', () => { const p = tabHist.current.pop(); poppingTab.current = true; setActiveTab((p ?? 'feed') as typeof activeTab); }, 10);
   // Home, scrolled down: the phone's back button first takes you back to the top of the page.
   setBackFallback(() => {
     if (currentUserId !== null && activeTab === 'feed' && !viewedUserId && selectedChat === null && window.scrollY > 120) {
@@ -10792,7 +10865,7 @@ function ReelsTab({ posts, setPosts, users, setUsers, currentUser, onOpenProfile
   const [listModal, setListModal] = useState<{ title: string; ids: string[] } | null>(null);
   useBlocks();
   const okPost = makePostFilter(currentUser, users);
-  const reelsByTime = posts.filter(p => p.media?.type === 'video' && !p.isVideo && okPost(p)).sort((a, b) => b.timestamp - a.timestamp);
+  const reelsByTime = posts.filter(p => p.media?.type === 'video' && !!p.isReel && !p.isVideo && okPost(p)).sort((a, b) => b.timestamp - a.timestamp);
   const reels = useStableOrder(reelsByTime, currentUser.id);
   const commentPost = commentsFor ? posts.find(p => p.id === commentsFor) : undefined;
   const [hasMore, setHasMore] = useState(true);
@@ -14619,8 +14692,7 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
   // Posts, reels and videos: what is already loaded shows at once, then the server adds the rest.
   useEffect(() => {
     if (term.length < 2) { setFound([]); setSearching(false); return; }
-    const q = term.toLowerCase();
-    setFound(posts.filter(p => `${p.text} ${p.title ?? ''}`.toLowerCase().includes(q)).sort((a, b) => b.timestamp - a.timestamp));
+    setFound([]);
     let off = false;
     setSearching(true);
     const clean = term.replace(/[%_,()*\\]/g, ' ').trim();
@@ -14633,7 +14705,7 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
         if (rows.length > 0) bumpInterests(currentUser.id, term, 2);
       }
       setSearching(false);
-    }, 700);
+    }, 250);
     return () => { off = true; window.clearTimeout(h); };
   }, [term]); // eslint-disable-line react-hooks/exhaustive-deps
   // Nothing by name / post text -> analyse what is posted, automatically.
@@ -14654,7 +14726,7 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
     })();
     return () => { off = true; };
   }, [noDirect, term]); // eslint-disable-line react-hooks/exhaustive-deps
-  const isReelP = (p: Post) => p.media?.type === 'video' && !p.isVideo;
+  const isReelP = (p: Post) => p.media?.type === 'video' && !!p.isReel && !p.isVideo;
   const baseResults = found.length > 0 ? found : smart;
   const postResults = filter === 'people' ? [] : baseResults.filter(p => filter === 'reels' ? isReelP(p) : filter === 'videos' ? !!p.isVideo : filter === 'posts' ? (!isReelP(p) && !p.isVideo) : true).slice(0, 30);
   const showPeople = filter === 'all' || filter === 'people';
@@ -14688,7 +14760,7 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
           const blocks: Post[][] = [];
           for (let i = 0; i < trending.length; i += 5) blocks.push(trending.slice(i, i + 5));
           return (
-            <div className="-mx-4 max-w-xl mx-auto">
+            <div className="-mx-4">
               <h3 className="text-white font-bold text-base mb-3 px-4">المنشورات الرائجة</h3>
               <div className="flex flex-col gap-0.5" dir="ltr">
                 {blocks.map((blk, bi) => blk.length < 5
@@ -15641,6 +15713,173 @@ function AccountsCard({ currentUser }: { currentUser: User }) {
   );
 }
 
+
+
+// ============ Photo editor before sending: draw with a pen / highlighter, undo, delete, then "done" ============
+function MediaEditor({ file, onDone, onDelete, onCancel }: { file: File; onDone: (f: File) => void; onDelete: () => void; onCancel: () => void }) {
+  useBackLayer(true, onCancel);
+  const cvs = useRef<HTMLCanvasElement>(null);
+  const [color, setColor] = useState('#ef4444');
+  const [size, setSize] = useState(6);
+  const [hl, setHl] = useState(false);
+  const [ready, setReady] = useState(false);
+  const hist = useRef<ImageData[]>([]);
+  const last = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    let off = false;
+    void (async () => {
+      try {
+        const bmp = await createImageBitmap(file);
+        if (off) return;
+        const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+        const c = cvs.current!; c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+        c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+        setReady(true);
+      } catch { onCancel(); }
+    })();
+    return () => { off = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const at = (e: React.PointerEvent) => { const c = cvs.current!, r = c.getBoundingClientRect(); return { x: (e.clientX - r.left) * (c.width / r.width), y: (e.clientY - r.top) * (c.height / r.height) }; };
+  const down = (e: React.PointerEvent) => {
+    e.preventDefault(); try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    const c = cvs.current!; hist.current.push(c.getContext('2d')!.getImageData(0, 0, c.width, c.height)); if (hist.current.length > 25) hist.current.shift();
+    last.current = at(e);
+  };
+  const move = (e: React.PointerEvent) => {
+    const a = last.current; if (!a) return;
+    const c = cvs.current!, g = c.getContext('2d')!, b = at(e), s = c.width / c.getBoundingClientRect().width;
+    g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = color; g.globalAlpha = hl ? 0.35 : 1; g.lineWidth = (hl ? size * 3 : size) * s;
+    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.globalAlpha = 1; last.current = b;
+  };
+  const up = () => { last.current = null; };
+  const undo = () => { const h = hist.current.pop(); if (h) cvs.current!.getContext('2d')!.putImageData(h, 0, 0); };
+  const done = () => {
+    const c = cvs.current; if (!c) return;
+    const edited = hist.current.length > 0;
+    if (!edited) { onDone(file); return; }
+    c.toBlob(b => { if (!b) { onDone(file); return; } onDone(new File([b], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' })); }, 'image/jpeg', 0.92);
+  };
+  const colors = ['#ef4444', '#facc15', '#22c55e', '#06b6d4', '#7c3aed', '#ec4899', '#ffffff', '#000000'];
+  return createPortal(
+    <div dir={DIR} className="kix-force-dark fixed inset-x-0 z-[175] flex flex-col bg-black text-white" style={KB_BOX}>
+      <div className="flex items-center gap-2 px-3 py-2" style={{ paddingTop: 'max(8px, env(safe-area-inset-top))' }}>
+        <button onClick={onCancel} className="p-2 rounded-full bg-white/10" aria-label="إغلاق"><X size={18} /></button>
+        <div className="flex-1" />
+        <button onClick={undo} className="px-3 py-1.5 rounded-full bg-white/10 text-xs">تراجع</button>
+        <button onClick={onDelete} className="px-3 py-1.5 rounded-full bg-red-500/80 text-xs font-bold">حذف الصورة</button>
+      </div>
+      <div className="flex-1 min-h-0 flex items-center justify-center p-2">
+        <canvas ref={cvs} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} className={`max-w-full max-h-full rounded-lg ${ready ? '' : 'opacity-0'}`} style={{ touchAction: 'none', objectFit: 'contain' }} />
+      </div>
+      <div className="flex items-center gap-2 px-3 py-2 overflow-x-auto no-scrollbar" style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}>
+        {colors.map(c => <button key={c} onClick={() => setColor(c)} className="shrink-0 w-7 h-7 rounded-full" style={{ background: c, boxShadow: color === c ? '0 0 0 2px #06b6d4' : 'inset 0 0 0 1px rgba(255,255,255,.3)' }} aria-label={c} />)}
+        <button onClick={() => setHl(v => !v)} className={`shrink-0 px-3 py-1.5 rounded-full text-xs ${hl ? 'kix-grad font-bold' : 'bg-white/10'}`}>هايلايتر</button>
+        <input type="range" min={2} max={24} value={size} onChange={e => setSize(Number(e.target.value))} className="shrink-0 w-24" aria-label="الحجم" />
+        <button onClick={done} className="shrink-0 ms-auto px-5 py-2 rounded-full kix-grad text-sm font-bold">تم</button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+// ============ Draw studio: a small page of its own (Settings > Draw). Hold the screen still with one finger, draw with the other. ============
+function DrawStudio({ onClose }: { onClose: () => void }) {
+  useBackLayer(true, onClose);
+  const cvs = useRef<HTMLCanvasElement>(null);
+  const [color, setColor] = useState('#ffffff');
+  const [size, setSize] = useState(6);
+  const [eraser, setEraser] = useState(false);
+  const [bg, setBg] = useState('#0b0b1a');
+  const history = useRef<ImageData[]>([]);
+  const pts = useRef(new Map<number, { x: number; y: number }>());
+  const holder = useRef<number | null>(null); // the finger that freezes the screen
+  const drawer = useRef<number | null>(null);
+  const [holding, setHolding] = useState(false);
+  useEffect(() => {
+    const c = cvs.current; if (!c) return;
+    const fit = () => {
+      const r = c.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+      const old = c.width ? c.getContext('2d')!.getImageData(0, 0, c.width, c.height) : null;
+      c.width = Math.round(r.width * d); c.height = Math.round(r.height * d);
+      const g = c.getContext('2d')!; g.lineCap = 'round'; g.lineJoin = 'round';
+      if (old) g.putImageData(old, 0, 0);
+    };
+    fit(); window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+  const pos = (e: React.PointerEvent) => { const c = cvs.current!, r = c.getBoundingClientRect(), d = c.width / r.width; return { x: (e.clientX - r.left) * d, y: (e.clientY - r.top) * d }; };
+  const snap = () => { const c = cvs.current!; history.current.push(c.getContext('2d')!.getImageData(0, 0, c.width, c.height)); if (history.current.length > 30) history.current.shift(); };
+  const down = (e: React.PointerEvent) => {
+    e.preventDefault();
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    pts.current.set(e.pointerId, pos(e));
+    if (holder.current === null && e.pointerType === 'touch' && drawer.current !== null) { holder.current = drawer.current; drawer.current = e.pointerId; setHolding(true); snap(); pts.current.set(e.pointerId, pos(e)); return; }
+    if (holder.current !== null) { drawer.current = e.pointerId; snap(); return; }
+    drawer.current = e.pointerId; snap();
+  };
+  const move = (e: React.PointerEvent) => {
+    if (e.pointerId !== drawer.current) return;
+    const c = cvs.current!, g = c.getContext('2d')!, a = pts.current.get(e.pointerId), b = pos(e);
+    if (!a) { pts.current.set(e.pointerId, b); return; }
+    const d = c.width / c.getBoundingClientRect().width;
+    g.globalCompositeOperation = eraser ? 'destination-out' : 'source-over';
+    g.strokeStyle = color; g.lineWidth = (eraser ? size * 3 : size) * d;
+    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+    pts.current.set(e.pointerId, b);
+  };
+  const up = (e: React.PointerEvent) => {
+    pts.current.delete(e.pointerId);
+    if (e.pointerId === holder.current) { holder.current = null; setHolding(false); }
+    if (e.pointerId === drawer.current) drawer.current = null;
+    if (pts.current.size === 0) { holder.current = null; drawer.current = null; setHolding(false); }
+  };
+  const undo = () => { const h = history.current.pop(), c = cvs.current; if (h && c) c.getContext('2d')!.putImageData(h, 0, 0); };
+  const clear = () => { const c = cvs.current; if (!c) return; snap(); c.getContext('2d')!.clearRect(0, 0, c.width, c.height); };
+  const save = () => {
+    const c = cvs.current; if (!c) return;
+    const out = document.createElement('canvas'); out.width = c.width; out.height = c.height;
+    const g = out.getContext('2d')!; g.fillStyle = bg; g.fillRect(0, 0, out.width, out.height); g.drawImage(c, 0, 0);
+    out.toBlob(b => { if (!b) return; const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'kix-drawing.png'; a.click(); window.setTimeout(() => URL.revokeObjectURL(a.href), 4000); }, 'image/png');
+  };
+  const colors = ['#ffffff', '#7c3aed', '#06b6d4', '#22c55e', '#facc15', '#f97316', '#ef4444', '#ec4899', '#000000'];
+  return createPortal(
+    <div dir={DIR} className="kix-force-dark fixed inset-0 z-[170] flex flex-col" style={{ ...KB_BOX, background: bg }}>
+      <div className="flex items-center gap-2 px-3 py-2 bg-black/40 text-white">
+        <button onClick={onClose} className="p-2 rounded-full bg-white/10" aria-label="إغلاق"><X size={18} /></button>
+        <div className="flex-1 text-sm font-bold">الرسم</div>
+        <span className={`text-[11px] px-2 py-1 rounded-full ${holding ? 'bg-cyan-500/30 text-cyan-200' : 'bg-white/10 text-gray-300'}`}>{holding ? 'الشاشة مثبّتة، ارسم' : 'صباع يثبّت + صباع يرسم'}</span>
+        <button onClick={undo} className="px-3 py-1.5 rounded-full bg-white/10 text-xs">تراجع</button>
+        <button onClick={clear} className="px-3 py-1.5 rounded-full bg-white/10 text-xs">مسح</button>
+        <button onClick={save} className="px-3 py-1.5 rounded-full kix-grad text-xs font-bold">حفظ</button>
+      </div>
+      <canvas ref={cvs} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onContextMenu={e => e.preventDefault()} className="flex-1 w-full min-h-0" style={{ touchAction: 'none' }} />
+      <div className="flex items-center gap-2 px-3 py-2 bg-black/40 overflow-x-auto no-scrollbar" style={{ paddingBottom: 'max(8px, env(safe-area-inset-bottom))' }}>
+        {colors.map(c => <button key={c} onClick={() => { setColor(c); setEraser(false); }} className="shrink-0 w-7 h-7 rounded-full" style={{ background: c, boxShadow: color === c && !eraser ? '0 0 0 2px #06b6d4' : 'inset 0 0 0 1px rgba(255,255,255,.3)' }} aria-label={c} />)}
+        <button onClick={() => setEraser(v => !v)} className={`shrink-0 px-3 py-1.5 rounded-full text-xs ${eraser ? 'kix-grad font-bold' : 'bg-white/10'}`}>ممحاة</button>
+        <input type="range" min={2} max={30} value={size} onChange={e => setSize(Number(e.target.value))} className="shrink-0 w-28" aria-label="الحجم" />
+        <button onClick={() => setBg(b => (b === '#0b0b1a' ? '#ffffff' : b === '#ffffff' ? '#000000' : '#0b0b1a'))} className="shrink-0 px-3 py-1.5 rounded-full bg-white/10 text-xs">الخلفية</button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function DrawEntry() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-sm font-semibold text-white">الرسم</div>
+          <button onClick={() => setOpen(true)} className="px-4 py-2 rounded-full kix-grad text-white text-sm font-semibold active:scale-95">افتح الرسم</button>
+        </div>
+        <p className="text-xs text-gray-400 mt-2 leading-relaxed">طريقة الرسم: ضع إصبعاً على الشاشة وسيبه ثابت، فتتثبّت الصفحة. بعدها ارسم بإصبعك التاني. تقدر تختار اللون والحجم والممحاة، وتدوس تراجع أو مسح، وتحفظ رسمتك كصورة.</p>
+      </div>
+      {open && <DrawStudio onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
 function SettingsTab({ currentUser, setUsers }: {
   currentUser: User;
   setUsers: React.Dispatch<React.SetStateAction<User[]>>;
@@ -15654,6 +15893,27 @@ function SettingsTab({ currentUser, setUsers }: {
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const bioPicRef = useRef<HTMLInputElement>(null);
+  const [bioPicBusy, setBioPicBusy] = useState(false);
+  const setBioPic = async (f: File | null) => {
+    if (bioPicBusy) return;
+    if (f && !/^image\/(jpeg|png|webp)$/.test(f.type)) { setSaveError('صورة البايو لازم تكون JPG أو PNG أو WebP'); return; }
+    setBioPicBusy(true); setSaveError('');
+    try {
+      let url: string | null = null;
+      if (f) {
+        const dataUrl = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(f); });
+        const blob = await (await fetch(await shrinkImage(dataUrl, 1400))).blob();
+        const path = `${currentUser.id}/${crypto.randomUUID()}-profile-cover.jpg`;
+        const up = await supabase.storage.from(POST_MEDIA_BUCKET).upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+        if (up.error) throw up.error;
+        url = kanPublicUrl(POST_MEDIA_BUCKET, path);
+      }
+      const { error } = await supabase.from('profiles').update({ cover: url }).eq('id', currentUser.id);
+      if (error) throw error;
+      setUsers(prev => prev.map(u => (u.id === currentUser.id ? { ...u, cover: url ?? undefined } : u)));
+    } catch { setSaveError('تعذّر تغيير صورة البايو، جرّب تاني'); } finally { setBioPicBusy(false); }
+  };
   const { uploadFile } = useImageUpload(2);
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -15697,6 +15957,7 @@ function SettingsTab({ currentUser, setUsers }: {
       <LangPicker />
       <PrivacyEntry currentUser={currentUser} setUsers={setUsers} />
       <AnimationEntry uid={currentUser.id} />
+      <DrawEntry />
       <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
         <div className="text-sm font-semibold text-white mb-1">{t('المظهر')}</div>
         <p className="text-xs text-gray-400 mb-3">اختر الثيم الذي يريحك</p>
@@ -15738,6 +15999,18 @@ function SettingsTab({ currentUser, setUsers }: {
             {avatar && (
               <button onClick={() => setAvatar('')} className="text-sm text-red-400 hover:text-red-300">إزالة الصورة</button>
             )}
+          </div>
+        </div>
+
+        <div>
+          <label className="text-sm text-gray-400 mb-2 block">صورة البايو (خلفية بروفايلك)</label>
+          <input ref={bioPicRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={e => { const f = e.target.files?.[0] ?? null; e.target.value = ''; if (f) void setBioPic(f); }} className="hidden" />
+          <div className="relative h-28 rounded-2xl overflow-hidden bg-gray-800">
+            {currentUser.cover && <img decoding="async" src={currentUser.cover} alt="" className="absolute inset-0 w-full h-full object-cover" />}
+            <div className="absolute inset-0 flex items-center justify-center gap-2 bg-black/30">
+              <button onClick={() => bioPicRef.current?.click()} disabled={bioPicBusy} className="px-4 py-2 rounded-full kix-grad text-white text-sm font-semibold disabled:opacity-60">{bioPicBusy ? '...' : currentUser.cover ? 'تغيير الصورة' : 'اختر صورة'}</button>
+              {currentUser.cover && <button onClick={() => void setBioPic(null)} disabled={bioPicBusy} className="px-4 py-2 rounded-full bg-black/60 text-white text-sm">إزالة</button>}
+            </div>
           </div>
         </div>
 
@@ -18370,6 +18643,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
 }) {
   const [text, setText] = useState('');
   const [media, setMedia] = useState<{ type: 'image' | 'video' | 'file'; url: string; file: File } | null>(null);
+  const [editImg, setEditImg] = useState<File | null>(null);
   const [queue, setQueue] = useState<File[]>([]);
   const [ups, setUps] = useState<Record<string, number>>({});
   const trackUp = (key: string, pct: number | null) => setUps(u => { const n = { ...u }; if (pct === null) delete n[key]; else n[key] = pct; return n; });
@@ -18677,6 +18951,8 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
         trackUp(id, null);
         if (dbPath) void kanRemove(CHAT_MEDIA_BUCKET, [dbPath]);
         setConversations(prev => prev.map(c => (c.id === convId ? { ...c, messages: c.messages.filter(m => m.id !== id) } : c)));
+        // The picture comes back into the composer, so one tap on send tries again (no need to pick it twice).
+        if (opts.file instanceof File && opts.mediaType && opts.mediaType !== 'voice') { const f = opts.file, mt = opts.mediaType as 'image' | 'video' | 'file'; setMedia(cur => cur ?? { type: mt, url: mt === 'file' ? '' : URL.createObjectURL(f), file: f }); }
         setError('تعذّر إرسال الرسالة، حاول مرة أخرى');
       }
     })();
@@ -18759,6 +19035,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
       const kind = detectMediaKind(first);
       if (media && media.url) URL.revokeObjectURL(media.url);
       setMedia({ type: kind, url: kind === 'file' ? '' : URL.createObjectURL(first), file: first });
+      if (kind === 'image' && !/gif|webp/.test(first.type)) setEditImg(first);
     }
     if (rest.length) setQueue(q => [...q, ...rest]);
   };
@@ -19067,8 +19344,9 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                     </div>
                   )}
                   {!albumMap.first.has(msg.id) && msg.media?.type === 'video' && msg.sharedPostId && (
-                    <button onClick={e => { e.stopPropagation(); openPost(msg.sharedPostId!, msg.sharedCommentId); }} className="mb-2 relative block w-56 max-w-full rounded-xl overflow-hidden bg-black active:scale-[0.98] transition-transform" aria-label="عرض المنشور">
-                      <video src={`${msg.media.url}#t=0.1`} preload="metadata" muted playsInline className="block w-full max-h-48 object-cover pointer-events-none" />
+                    <button onClick={e => { e.stopPropagation(); openPost(msg.sharedPostId!, msg.sharedCommentId); }} className="mb-2 relative block w-48 max-w-full aspect-[9/16] rounded-2xl overflow-hidden bg-black ring-2 ring-violet-400/40 shadow-lg shadow-violet-900/30 active:scale-[0.98] transition-transform" aria-label="عرض المنشور">
+                      <video src={`${msg.media.url}#t=0.1`} preload="metadata" muted playsInline className="absolute inset-0 w-full h-full object-cover pointer-events-none" />
+                      <span className="absolute top-2 start-2 px-2 py-0.5 rounded-full bg-black/55 text-white text-[10px] font-bold">ريل</span>
                       <span className="absolute inset-0 flex items-center justify-center bg-black/25"><span className="w-12 h-12 rounded-full bg-gradient-to-br from-violet-600/90 to-cyan-500/90 flex items-center justify-center"><Play size={22} className="text-white" fill="white" /></span></span>
                     </button>
                   )}
@@ -19212,11 +19490,12 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
       </div>
 
       {/* Media Preview */}
+      {editImg && <MediaEditor file={editImg} onDone={f => { if (media?.url) URL.revokeObjectURL(media.url); setMedia({ type: 'image', url: URL.createObjectURL(f), file: f }); setEditImg(null); }} onDelete={() => { if (media?.url) URL.revokeObjectURL(media.url); setMedia(null); setEditImg(null); }} onCancel={() => setEditImg(null)} />}
       {media && (
         <div className="px-4 py-2 bg-gray-900 border-t border-gray-800 relative z-10">
           <div className="relative inline-block">
             {media.type === 'image' ? (
-              <img decoding="async" src={media.url} alt="" className="h-20 rounded-lg" />
+              <button onClick={() => setEditImg(media.file)} className="relative block" aria-label="تعديل"><img decoding="async" src={media.url} alt="" className="h-20 rounded-lg" /><span className="absolute bottom-1 end-1 text-xs bg-violet-600 rounded-full w-6 h-6 flex items-center justify-center">✏️</span></button>
             ) : media.type === 'video' ? (
               <video src={media.url} className="h-20 rounded-lg" />
             ) : (
