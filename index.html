@@ -31,6 +31,51 @@
   </head>
   <body>
     <div id="root"><div class="kix-splash"><i></i></div></div>
+    <script>
+      // 1) Nothing can be copied or cut anywhere in the app (the app's own copy buttons use the clipboard directly and still work).
+      // 2) Reacting to / opening the actions of a chat message never closes the keyboard that was open.
+      (function () {
+        var isField = function (t) { return !!(t && t.closest && t.closest('input,textarea,select,[contenteditable="true"]')); };
+        var isText = function (t) { return !!(t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !/^(button|checkbox|radio|range|file|submit|reset|color|image)$/i.test(t.type || 'text')))); };
+        ['copy', 'cut', 'dragstart'].forEach(function (n) {
+          document.addEventListener(n, function (e) { e.preventDefault(); }, true);
+        });
+        document.addEventListener('selectstart', function (e) { if (!isField(e.target)) e.preventDefault(); }, true);
+        // No browser menus on long-press / right-click anywhere (no "search Google", "open in new tab", "download image/video", "save as"...).
+        document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
+        var lock = function (n) {
+          if (!n || n.nodeType !== 1) return;
+          var list = n.matches && n.matches('img,video,audio,a') ? [n] : [];
+          if (n.querySelectorAll) list = list.concat([].slice.call(n.querySelectorAll('img,video,audio,a')));
+          list.forEach(function (m) {
+            if (m.tagName === 'IMG' || m.tagName === 'A') m.setAttribute('draggable', 'false');
+            if (m.tagName === 'VIDEO' || m.tagName === 'AUDIO') { m.setAttribute('controlslist', 'nodownload noremoteplayback'); m.setAttribute('disableremoteplayback', ''); }
+          });
+        };
+        lock(document.documentElement);
+        new MutationObserver(function (ms) { ms.forEach(function (m) { m.addedNodes.forEach(lock); }); }).observe(document.documentElement, { childList: true, subtree: true });
+        document.addEventListener('keydown', function (e) {
+          if ((e.ctrlKey || e.metaKey) && /^(c|x)$/i.test(e.key) ) e.preventDefault();
+        }, true);
+
+        var kbEl = null, kbUntil = 0;
+        var chatTap = function (t) { return !!(t && t.closest && t.closest('[data-mids],[data-msg-ui]')) && !isField(t); };
+        var hold = function (e) {
+          var a = document.activeElement;
+          if (!isText(a) || !chatTap(e.target)) return;
+          kbEl = a; kbUntil = Date.now() + 900;
+          e.preventDefault(); // a tap on a message must not take focus away from the text box
+        };
+        document.addEventListener('pointerdown', hold, true);
+        document.addEventListener('mousedown', hold, true);
+        document.addEventListener('focusin', function (e) { if (isText(e.target)) kbEl = e.target; }, true);
+        document.addEventListener('focusout', function (e) {
+          if (e.target !== kbEl || e.relatedTarget || Date.now() > kbUntil) return;
+          var el = kbEl;
+          window.setTimeout(function () { if (!document.activeElement || document.activeElement === document.body) { try { el.focus({ preventScroll: true }); } catch (x) {} } }, 0);
+        }, true);
+      })();
+    </script>
     <script type="module" src="/main.tsx"></script>
   </body>
 </html>

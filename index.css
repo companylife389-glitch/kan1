@@ -306,3 +306,46 @@ html:not([data-theme='light']) .seg-btn.seg-on { background: #5b5ef4; color: #ff
 html:not([data-theme='light']) .seg-pill { display: none; }
 html:not([data-theme='light']) .seg { border-color: #1f1f23; }
 html:not([data-theme='light']):not([data-theme='dark']) .seg { background: #0c0c0e; }
+
+/* Selected buttons: a soft violet fill with light text (never a bright white block with black text). Same look in every theme. */
+html .kan-chip-on, html:not([data-theme='light']) .kan-chip-on, html[data-theme='dark'] .kan-chip-on { background: rgba(124, 108, 230, 0.30); color: #e4e0ff; box-shadow: inset 0 0 0 1px rgba(167, 150, 255, 0.40); }
+html[data-theme='light'] .kan-chip-on { background: rgba(99, 102, 241, 0.14); color: #4338ca; box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.40); }
+.kan-chip-on svg { color: inherit; }
+[class~='bg-white'][class~='text-black'] { background-color: #7468dc; color: #ffffff; }
+[class~='bg-white'][class~='text-black'] svg { color: inherit; }
+
+
+/* No text can be selected or copied anywhere, except inside text fields (typing) and through the app's own copy buttons. */
+html, body, #root, #root * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, [contenteditable='true'], [contenteditable='true'] * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+::selection { background: transparent; }
+input::selection, textarea::selection, [contenteditable='true'] ::selection { background: rgba(124, 108, 230, 0.45); }
+
+/* Same layout on every device: real screen height, notch/home-bar safe areas, no font inflation, no sideways overflow. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; min-height: 100%; }
+body { min-width: 320px; overflow-wrap: anywhere; font-synthesis: none; -webkit-font-smoothing: antialiased; }
+#root { min-height: 100vh; min-height: 100dvh; }
+img, video, canvas, svg { max-width: 100%; }
+img { height: auto; }
+input, textarea, select, button { font: inherit; }
+input, textarea, select { font-size: max(16px, 1em); } /* iPhone never zooms the page when a field is focused */
+@supports (padding: max(0px)) {
+  body { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+}
+
+/* Smoother, steadier screens: dynamic viewport height everywhere, no layout jumps when the keyboard or address bar moves. */
+.h-screen { height: 100vh; height: 100dvh; }
+.min-h-screen { min-height: 100vh; min-height: 100dvh; }
+.max-h-screen { max-height: 100vh; max-height: 100dvh; }
+html { scrollbar-gutter: auto; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeSpeed; }
+body { -webkit-tap-highlight-color: transparent; }
+.fixed { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+video, img { image-orientation: from-image; }
+button, [role='button'], summary, label { -webkit-user-select: none; user-select: none; }
+:focus:not(:focus-visible) { outline: none; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; } }
+
+/* Long-press never opens the browser's own menus (search, open image, download, share...) on any element. */
+*, *::before, *::after { -webkit-touch-callout: none !important; }
+img, video, canvas, a, svg { -webkit-user-drag: none; -webkit-user-select: none; user-select: none; }
+video::-webkit-media-controls-enclosure { overflow: hidden; }

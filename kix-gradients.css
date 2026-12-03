@@ -1,26 +1,9 @@
-/* KIX gradient colours: change them here and the whole app follows. */
-:root {
-  --kix-g1: #7c3aed;
-  --kix-g2: #06b6d4;
-  --kix-grad-angle: 90deg;
-}
-.kix-grad { background-image: linear-gradient(var(--kix-grad-angle), var(--kix-g1), var(--kix-g2)); }
-.kix-grad-text { background-image: linear-gradient(var(--kix-grad-angle), var(--kix-g1), var(--kix-g2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
-/* No pinch-zoom on the page itself (pictures zoom in the image viewer). */
-html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
-
-/* Fast + smooth: every transition is short and uses one easing curve (keyboard, emoji, sheets, buttons). */
-*, *::before, *::after { transition-duration: .15s !important; transition-timing-function: cubic-bezier(.2, .8, .2, 1) !important; }
-
-/* Keyboard open: the bottom bar steps out of the way instead of jumping above the keyboard. */
-html[data-kb="1"] .kix-bottom-nav { transform: translateY(110%); visibility: hidden; pointer-events: none; transition: none !important; }
-/* Touch phones: the bar goes the instant a text field is focused, before the keyboard starts moving (no push up and back). */
-@media (pointer: coarse) { html[data-typing="1"] .kix-bottom-nav { transform: translateY(110%); visibility: hidden; pointer-events: none; transition: none !important; } }
-/* Boxes that follow the keyboard (chat, comments, KIX AI) must move with it, never glide behind it. */
-[style*="--kix-v"] { transition: none !important; }
-
-/* Smooth keyboard: while it opens, closes or the emoji / sticker panel swaps with it, nothing else animates or blurs,
-   so the phone only has to move the one box that follows the keyboard. */
-html[data-kb="1"] *, html[data-typing="1"] * { transition: none !important; animation-duration: .01ms !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
-[style*="--kix-v"] { will-change: height, transform; contain: layout paint; }
+/* Steadier, smoother touch: no 300 ms tap delay, no grey tap flash, no image dragging. */
+button, [role='button'], a, label, select, summary { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+img, video, canvas { -webkit-user-drag: none; }
+video { background: #000; }
+input, textarea { -webkit-tap-highlight-color: transparent; }
+img, video, canvas { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+*, *::before, *::after { -webkit-touch-callout: none !important; }
+a, img, video { -webkit-user-drag: none; }

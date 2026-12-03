@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore, startTransition, memo, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore, startTransition, memo, useCallback, Component } from 'react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -1104,7 +1104,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const [dur, setDur] = useState(0);
   const [buffered, setBuffered] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(() => { if (viewAutoplay) return 1; try { const s = Number(localStorage.getItem('kix-vid-speed')); return s > 0 && PLAYER_SPEEDS.includes(s) ? s : 1; } catch { return 1; } });
   const [speedMenu, setSpeedMenu] = useState(false);
   const quiet = tapUi && (autoPlay || (viewAutoplay && kanAutoplayOn()));
   const userTouched = useRef(false);
@@ -1165,6 +1165,14 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  // The screen stays awake while a video plays.
+  useEffect(() => {
+    if (!playing) return;
+    let dead = false; let lock: { release: () => Promise<void> } | null = null;
+    const nav = navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } };
+    void nav.wakeLock?.request('screen').then(l => { if (dead) void l.release().catch(() => undefined); else lock = l; }).catch(() => undefined);
+    return () => { dead = true; void lock?.release().catch(() => undefined); };
+  }, [playing]);
   // Keyboard shortcuts (while the pointer is over the player or it is full screen).
   useEffect(() => {
     const h = (e: KeyboardEvent) => kbRef.current(e);
@@ -1260,6 +1268,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   };
   const changeSpeed = (r: number) => {
     setSpeed(r);
+    if (!viewAutoplay) { try { localStorage.setItem('kix-vid-speed', String(r)); } catch { /* ignore */ } }
     if (videoRef.current) videoRef.current.playbackRate = r;
     setSpeedMenu(false);
   };
@@ -1312,7 +1321,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
         preload="metadata"
         style={bri !== 1 ? { filter: `brightness(${bri})` } : undefined}
         className="block w-full h-full max-h-[inherit] object-contain"
-        onLoadedMetadata={e => { const v = e.currentTarget; setDur(v.duration || 0); try { const p = Number(localStorage.getItem(resumeKey)); if (!autoPlay && v.duration >= 120 && p > 5 && p < v.duration - 5) v.currentTime = p; } catch { /* storage unavailable */ } if (autoPlay) void v.play().catch(() => { v.muted = true; setMuted(true); void v.play().catch(() => undefined); }); }}
+        onLoadedMetadata={e => { const v = e.currentTarget; setDur(v.duration || 0); if (speed !== 1) v.playbackRate = speed; try { const p = Number(localStorage.getItem(resumeKey)); if (!autoPlay && v.duration >= 120 && p > 5 && p < v.duration - 5) v.currentTime = p; } catch { /* storage unavailable */ } if (autoPlay) void v.play().catch(() => { v.muted = true; setMuted(true); void v.play().catch(() => undefined); }); }}
         onDurationChange={e => setDur(e.currentTarget.duration || 0)}
         onTimeUpdate={e => { if (!scrubbing) setCur(e.currentTarget.currentTime); }}
         onProgress={e => { const b = e.currentTarget.buffered; if (b.length) setBuffered(b.end(b.length - 1)); }}
@@ -4136,7 +4145,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                     )}
                     {!isStickerName(m.media?.name) && m.media?.type === 'video' && (
                       <div className="mb-2 w-60 max-w-full" onClick={e => e.stopPropagation()}>
-                        <VideoPlayer src={m.media.url} className="max-h-64" />
+                        <ChatVideo src={m.media.url} name={m.media.name} className="rounded-xl max-w-full max-h-64 bg-black" />
                       </div>
                     )}
                     {m.media?.type === 'voice' && (
@@ -4193,6 +4202,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                       )}
                       {mine && <button onClick={() => setSeenFor(seenFor === m.id ? null : m.id)} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-cyan-300"><Eye size={18} /> من شاهدها</button>}
                       {!!m.text && !parsePoll(m.text) && !parseLocMsg(m.text) && <button onClick={() => { void navigator.clipboard?.writeText(m.text ?? '').catch(() => undefined); setActiveMsgId(null); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Copy size={18} /> نسخ</button>}
+                      {(!!m.text && !parsePoll(m.text) && !parseLocMsg(m.text)) || (!!m.media && m.media.type !== 'voice') ? <button onClick={() => { void shareMsg(m.text, m.media && !m.text ? m.media.url : null); setActiveMsgId(null); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Share2 size={18} /> مشاركة</button> : null}
                       <button onClick={() => { setGsel([m.id]); setActiveMsgId(null); setReactingTo(null); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Check size={18} /> تحديد</button>
                       {mine && m.media?.type !== 'voice' && <button onClick={() => { setEditing(m); setActiveMsgId(null); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Pencil size={18} /> تعديل</button>}
                       {mine && <button onClick={() => void deleteMessage(m)} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-red-400"><Trash2 size={18} /> حذف</button>}
@@ -7663,6 +7673,8 @@ function LocationShareSheet({ onSend, onClose }: { onSend: (l: GeoLoc) => void; 
 // Chat media that never stays a black box: a video without a decodable picture, or an image that failed to load, turns into a tappable card.
 function ChatVideo({ src, className = '', controls = true, muted, onMeta, onClick, name }: { src: string; className?: string; controls?: boolean; muted?: boolean; onMeta?: () => void; onClick?: (e: React.MouseEvent) => void; name?: string }) {
   const [bad, setBad] = useState(false);
+  const [go, setGo] = useState(false);
+  const vref = useRef<HTMLVideoElement>(null);
   if (bad) {
     return (
       <button onClick={e => { e.stopPropagation(); void downloadFile(src, name || 'video.mp4'); }} className="flex items-center gap-2 px-3 py-3 rounded-xl bg-black/30 text-white text-sm w-full" aria-label="تحميل الفيديو">
@@ -7671,9 +7683,11 @@ function ChatVideo({ src, className = '', controls = true, muted, onMeta, onClic
     );
   }
   return (
+    <div className="relative inline-block max-w-full align-top">
     <video
+      ref={vref}
       src={`${src}#t=0.1`}
-      controls={controls}
+      controls={controls && go}
       muted={muted}
       playsInline
       preload="metadata"
@@ -7687,9 +7701,12 @@ function ChatVideo({ src, className = '', controls = true, muted, onMeta, onClic
       }}
       className={className}
     />
+    {controls && !go && <button onClick={e => { e.stopPropagation(); setGo(true); void vref.current?.play().catch(() => undefined); }} className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/20" aria-label="تشغيل"><span className="w-12 h-12 rounded-full bg-black/55 flex items-center justify-center"><Play size={22} color="#fff" fill="#fff" /></span></button>}
+    </div>
   );
 }
 function ChatImg({ src, className = '', onLoad, onClick, alt = '' }: { src: string; className?: string; onLoad?: () => void; onClick?: (e: React.MouseEvent) => void; alt?: string }) {
+  const [shown, setShown] = useState(false);
   const [tries, setTries] = useState(0);
   const [bad, setBad] = useState(false);
   if (bad) {
@@ -7698,13 +7715,14 @@ function ChatImg({ src, className = '', onLoad, onClick, alt = '' }: { src: stri
     );
   }
   const u = tries > 0 ? `${src}${src.includes('?') ? '&' : '?'}r=${tries}` : src;
-  return <img src={u} alt={alt} decoding="async" onLoad={onLoad} onClick={onClick} onError={() => { if (tries < 2) window.setTimeout(() => setTries(t => t + 1), 600 * (tries + 1)); else setBad(true); }} className={className} />;
+  return <img ref={el => { if (el && !shown && el.complete && el.naturalWidth > 0) setShown(true); }} src={u} alt={alt} decoding="async" onLoad={() => { setShown(true); onLoad?.(); }} onClick={onClick} onError={() => { if (tries < 2) window.setTimeout(() => setTries(t => t + 1), 600 * (tries + 1)); else setBad(true); }} className={className} style={{ opacity: shown ? 1 : 0, transition: 'opacity .2s', minWidth: shown ? undefined : 150, minHeight: shown ? undefined : 110 }} />;
 }
 // A sticker in a chat. Many animated stickers in a row used to all decode and play at once (that is what froze the chat):
 // now only the ones on (or just next to) the screen are alive; the others are empty boxes of the same size, so nothing jumps.
 function StickerMedia({ url, video, onLoad }: { url: string; video: boolean; onLoad?: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [live, setLive] = useState(false);
+  const [shown, setShown] = useState(false);
   useEffect(() => {
     const el = box.current;
     if (!el || typeof IntersectionObserver === 'undefined') { setLive(true); return; }
@@ -7716,7 +7734,7 @@ function StickerMedia({ url, video, onLoad }: { url: string; video: boolean; onL
     <div ref={box} className="w-36 h-36 pointer-events-none" style={{ contain: 'layout paint size' }}>
       {live && (video
         ? <LoopVideo src={url} className="w-36 h-36 object-contain pointer-events-none" />
-        : <img src={url} alt="" draggable={false} decoding="async" onLoad={onLoad} className="w-36 h-36 object-contain pointer-events-none" />)}
+        : <img src={url} alt="" draggable={false} decoding="async" onLoad={() => { setShown(true); onLoad?.(); }} style={{ opacity: shown ? 1 : 0, transition: 'opacity .2s' }} className="w-36 h-36 object-contain pointer-events-none" />)}
     </div>
   );
 }
@@ -7850,6 +7868,12 @@ const DIRECT_SAVE_MB = 150;   // desktop: above this, stream straight to disk (n
 const MEMORY_SAVE_MB = 800;   // other browsers: above this, hand the link to the browser's own download manager
 
 // Saves a file to the device (works for private signed links too).
+async function shareMsg(text?: string | null, url?: string | null) {
+  try {
+    if (typeof navigator.share === 'function') { await navigator.share(url ? { url, text: text || undefined } : { text: text || '' }); return; }
+    await navigator.clipboard?.writeText(url || text || '');
+  } catch { /* cancelled */ }
+}
 async function downloadFile(url: string, filename: string) {
   const mobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   const id = crypto.randomUUID();
@@ -7871,7 +7895,7 @@ async function downloadFile(url: string, filename: string) {
       try { sink = await (await picker({ suggestedName: filename })).createWritable(); }
       catch (e) { if ((e as { name?: string })?.name === 'AbortError') { ctl.abort(); dropDown(id); return; } sink = null; }
     }
-    if (!sink && total > (mobile ? 40 : 300) * 1024 * 1024) {
+    if (!sink && total > (mobile ? 6 : 300) * 1024 * 1024) {
       handoff = true; ctl.abort();
       viaBrowser();
       downPatch(id, { pct: 100, status: 'done', note: 'اتفتح في تحميلات المتصفح' });
@@ -7994,6 +8018,67 @@ function StatusScreen({ text, actions }: { text: string; actions?: { label: stri
   );
 }
 
+// Home feed reel: plays by itself (muted) while it is mostly on screen, no controls; a tap opens it in the Reels tab.
+function FeedReel({ src, poster, onOpen }: { src: string; poster?: string; onOpen: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const vid = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = box.current, v = vid.current;
+    if (!el || !v || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(([e]) => { if (e.intersectionRatio >= 0.6) void v.play().catch(() => undefined); else v.pause(); }, { threshold: [0, 0.6] });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [src]);
+  return (
+    <div ref={box} onClick={e => { e.stopPropagation(); onOpen(); }} role="button" aria-label="فتح الريل" className="relative w-full aspect-[9/16] max-h-[75vh] rounded-xl overflow-hidden bg-black cursor-pointer">
+      <video ref={vid} src={poster ? src : `${src}#t=0.1`} poster={poster} muted loop playsInline preload="metadata" className="w-full h-full object-cover pointer-events-none" />
+    </div>
+  );
+}
+
+// Phone keyboards show a strip with key / card / wallet icons above the keyboard for text fields they think are logins or payments.
+// Every non-password field says "no autofill" so the strip stays away.
+function installNoAutofill(): () => void {
+  const skip = ['password', 'checkbox', 'radio', 'range', 'file', 'button', 'submit', 'color', 'hidden', 'image', 'reset'];
+  const fix = () => {
+    document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([data-kix-af]),textarea:not([data-kix-af])').forEach(el => {
+      el.setAttribute('data-kix-af', '1');
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      if (skip.includes(t)) return;
+      el.setAttribute('autocomplete', 'off');
+      el.setAttribute('data-lpignore', 'true'); el.setAttribute('data-1p-ignore', 'true'); el.setAttribute('data-bwignore', 'true'); el.setAttribute('data-form-type', 'other');
+      if (!el.hasAttribute('autocorrect')) el.setAttribute('autocorrect', 'off');
+    });
+    document.querySelectorAll('form:not([data-kix-af])').forEach(f => { f.setAttribute('data-kix-af', '1'); f.setAttribute('autocomplete', 'off'); });
+  };
+  fix();
+  let timer = 0;
+  const mo = new MutationObserver(() => { window.clearTimeout(timer); timer = window.setTimeout(fix, 80); });
+  mo.observe(document.body, { childList: true, subtree: true });
+  const reload = () => window.location.reload(); // a new version was deployed while the app was open
+  window.addEventListener('vite:preloadError', reload);
+  return () => { mo.disconnect(); window.clearTimeout(timer); window.removeEventListener('vite:preloadError', reload); };
+}
+
+// A screen that crashes no longer blanks the whole app: it offers to continue or reload.
+class KixBoundary extends Component<{ children: React.ReactNode }, { err: boolean }> {
+  state = { err: false };
+  static getDerivedStateFromError() { return { err: true }; }
+  componentDidCatch(e: unknown) { console.error(e); }
+  render() {
+    if (!this.state.err) return this.props.children;
+    return (
+      <div dir="rtl" className="min-h-[100dvh] bg-gray-950 flex flex-col items-center justify-center gap-4 p-6 text-center text-gray-200">
+        <p className="text-base font-semibold">حصلت مشكلة بسيطة في الشاشة دي</p>
+        <div className="flex gap-3">
+          <button onClick={() => this.setState({ err: false })} className="px-5 py-2.5 rounded-full kix-grad text-white text-sm font-bold">كمّل</button>
+          <button onClick={() => window.location.reload()} className="px-5 py-2.5 rounded-full bg-white/10 text-white text-sm font-bold">إعادة تحميل</button>
+        </div>
+      </div>
+    );
+  }
+}
+
 // ============ Main App ============
 // Always-visible transfer bar (every screen): uploads and downloads with %, cancel, and a confirmation when done.
 let openFilesTab = false;
@@ -8049,7 +8134,8 @@ function GlobalUploadBar({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-export default function App() {
+function AppInner() {
+  useEffect(() => installNoAutofill(), []);
   const [users, setUsers] = useState<User[]>([]);
   const [posts, setPosts] = useState<Post[]>([]);
   const [feedFrontier, setFeedFrontier] = useState(0);
@@ -8707,7 +8793,12 @@ export default function App() {
       if (tabHist.current.length > 30) tabHist.current.shift();
       poppingTab.current = false;
       prevTabRef.current = activeTab as string;
-      if (activeTab === 'feed' && feedY.current > 0) { const y = feedY.current; requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y))); }
+      if (activeTab === 'feed' && feedY.current > 0) {
+        const y = feedY.current;
+        const put = () => { if (Math.abs(window.scrollY - y) > 2) window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior }); };
+        requestAnimationFrame(() => requestAnimationFrame(put));
+        [60, 160, 320, 600].forEach(ms => window.setTimeout(put, ms)); // the feed may still be laying out: retry until it reaches the saved spot
+      }
     }
   }, [activeTab]);
   useBackLayer(currentUserId !== null && activeTab !== 'feed', () => { const p = tabHist.current.pop(); poppingTab.current = true; setActiveTab((p ?? 'feed') as typeof activeTab); }, 10);
@@ -8772,7 +8863,8 @@ export default function App() {
     if (dbl) window.dispatchEvent(new CustomEvent('kix-tab-reset', { detail: tab })); // second tap: go back to the tab's first screen and refresh it
   };
   const onHomeTap = () => {
-    if (activeTab !== 'feed' || viewedUserId) {
+    if (activeTab !== 'feed') { goTab('feed'); return; } // coming back from another tab: stay exactly where Home was left
+    if (viewedUserId) {
       goTab('feed');
       window.setTimeout(() => glideToTop(), 60);
       return;
@@ -10174,7 +10266,7 @@ function PostCard({ post, setPosts, users, currentUser, onOpenProfile, focusComm
         {coinId > 0 && <CoinBurst key={coinId} />}
         {(post.title || post.isReel) && (
           <div className="px-4 pb-2 flex items-center gap-2">
-            {post.isReel && <span className="px-2 py-0.5 rounded-full kix-grad text-white text-[11px] font-medium">🎬 ريل</span>}
+            {post.isReel && !(homeFeed && kanAutoplayOn()) && <span className="px-2 py-0.5 rounded-full kix-grad text-white text-[11px] font-medium">🎬 ريل</span>}
             {post.title && <h3 className="text-white font-bold leading-snug">{post.title}</h3>}
           </div>
         )}
@@ -10210,11 +10302,8 @@ function PostCard({ post, setPosts, users, currentUser, onOpenProfile, focusComm
                 </button>
               </div>
             ) : post.media.type === 'video' ? (
-              post.isReel && homeFeed ? (
-                <div className="relative mx-auto w-full max-w-xs aspect-[9/16] max-h-[75vh] rounded-xl overflow-hidden bg-black">
-                  <VideoPlayer src={post.media.url} poster={post.coverUrl} viewAutoplay tapUi className="w-full h-full" />
-                  <button onClick={e => { e.stopPropagation(); openReel(post.id); }} className="absolute top-2 right-2 z-40 px-2 py-0.5 rounded-full bg-black/55 text-white text-[11px]" aria-label="فتح الريل">🎬 ريل</button>
-                </div>
+              post.isReel && homeFeed && kanAutoplayOn() ? (
+                <FeedReel src={post.media.url} poster={post.coverUrl} onOpen={() => openReel(post.id)} />
               ) : post.isReel ? (
                 <button onClick={e => { e.stopPropagation(); openReel(post.id); }} className="relative block mx-auto w-full max-w-xs aspect-[9/16] max-h-[75vh] rounded-xl overflow-hidden bg-black active:scale-[0.985] transition-transform" aria-label="فتح الريل">
                   {post.coverUrl
@@ -11199,6 +11288,8 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
   onCreatePl: (name: string, firstId?: string) => void;
 }) {
   const [plOpen, setPlOpen] = useState(false);
+  const [autoNext, setAutoNext] = useState(() => { try { return localStorage.getItem('kix-autonext') !== '0'; } catch { return true; } });
+  const goNext = () => { kixTrail.push(post.id); onOpenRelated(related.find(r => r.id !== post.id)?.id ?? related[0].id); };
   const [shareOpen, setShareOpen] = useState(false);
   const [listModal, setListModal] = useState<{ title: string; ids: string[] } | null>(null);
   const author = users.find(u => u.id === post.userId);
@@ -11217,11 +11308,14 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
           <ChevronRight size={18} color="#fff" /> {t('رجوع')}
         </button>
         <div className="aspect-video w-full bg-black sm:rounded-xl overflow-hidden">
-          <VideoPlayer key={post.id} src={post.media!.url} poster={post.coverUrl} autoPlay tapUi className="w-full h-full object-contain" onNext={related.length ? () => { kixTrail.push(post.id); onOpenRelated(related.find(r => r.id !== post.id)?.id ?? related[0].id); } : undefined} onPrev={kixTrail.length ? () => { const p = kixTrail.pop(); if (p) onOpenRelated(p); } : undefined} />
+          <VideoPlayer key={post.id} src={post.media!.url} poster={post.coverUrl} autoPlay tapUi className="w-full h-full object-contain" onNext={related.length ? goNext : undefined} onEnded={() => { if (autoNext && related.length) goNext(); }} onPrev={kixTrail.length ? () => { const p = kixTrail.pop(); if (p) onOpenRelated(p); } : undefined} />
         </div>
         <div className="px-4 sm:px-0 mt-3">
           <h1 className="text-lg font-bold text-white leading-snug">{post.title || 'فيديو'}</h1>
-          <div className="text-xs text-gray-500 mt-1">{formatTime(post.timestamp)}</div>
+          <div className="flex items-center justify-between gap-3 mt-1">
+            <div className="text-xs text-gray-500">{formatTime(post.timestamp)}</div>
+            {related.length > 0 && <button onClick={() => setAutoNext(v => { const n = !v; try { localStorage.setItem('kix-autonext', n ? '1' : '0'); } catch { /* ignore */ } return n; })} className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold ${autoNext ? 'kan-chip-on' : 'kan-chip'}`}>تشغيل الفيديو التالي تلقائياً: {autoNext ? 'شغّال' : 'مقفول'}</button>}
+          </div>
           {author && (
             <div className="flex items-center gap-3 mt-3">
               <button onClick={() => onChannel(author.id)} className="flex items-center gap-2.5 min-w-0">
@@ -19836,6 +19930,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                       </button>
                     )}
                     {!!msg.text && !parsePoll(msg.text) && !parseLocMsg(msg.text) && <button onClick={() => { void navigator.clipboard?.writeText(msg.text ?? '').catch(() => undefined); setActiveMsgId(null); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Copy size={18} /> نسخ</button>}
+                    {(!!msg.text && !parsePoll(msg.text) && !parseLocMsg(msg.text)) || (!!msg.media && msg.media.type !== 'voice') ? <button onClick={() => { void shareMsg(msg.text, msg.media && !msg.text ? msg.media.url : null); setActiveMsgId(null); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Share2 size={18} /> مشاركة</button> : null}
                     <button onClick={() => { setSel([msg.id]); setActiveMsgId(null); setReactingTo(null); }} className="shrink-0 min-w-[3.4rem] px-2.5 py-1.5 rounded-xl hover:bg-white/10 active:scale-90 transition-transform text-[11px] font-semibold flex flex-col items-center gap-1 text-gray-200"><Check size={18} /> تحديد</button>
                     {isMine && (
                       <button
@@ -19989,4 +20084,8 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
     </div>
   );
+}
+
+export default function App() {
+  return <KixBoundary><AppInner /></KixBoundary>;
 }
