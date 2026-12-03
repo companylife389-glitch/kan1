@@ -1626,12 +1626,27 @@ function UploadBar({ ups }: { ups: Record<string, number> }) {
   );
 }
 
-function QueueChip({ count, onClear }: { count: number; onClear: () => void }) {
+function QueueChip({ files, onRemove, onClear }: { files: File[]; onRemove: (i: number) => void; onClear: () => void }) {
+  // WhatsApp-style: every file waiting to be sent shows as a thumbnail you can drop before sending.
+  const urls = useMemo(() => files.map(f => (f.type.startsWith('image/') || f.type.startsWith('video/') ? URL.createObjectURL(f) : '')), [files]);
+  useEffect(() => () => { urls.forEach(u => { if (u) URL.revokeObjectURL(u); }); }, [urls]);
   return (
-    <div className="flex items-center gap-2 mb-2 px-3 py-1.5 rounded-xl bg-gray-800 text-xs text-gray-200">
-      <ImageIcon size={14} className="text-cyan-300 shrink-0" />
-      <span className="flex-1">+{count} ملفات أخرى جاهزة للإرسال</span>
-      <button onClick={onClear} aria-label="إلغاء الملفات" className="p-1 text-gray-400 hover:text-white"><X size={14} /></button>
+    <div className="mb-2 px-2 py-2 rounded-xl bg-gray-800">
+      <div className="flex items-center gap-2 mb-1.5 text-xs text-gray-200">
+        <ImageIcon size={14} className="text-cyan-300 shrink-0" />
+        <span className="flex-1">+{files.length} ملفات أخرى جاهزة للإرسال</span>
+        <button onClick={onClear} aria-label="إلغاء الملفات" className="p-1 text-gray-400 hover:text-white"><X size={14} /></button>
+      </div>
+      <div className="flex gap-2 overflow-x-auto no-scrollbar" data-noswipe data-kix-skip>
+        {files.map((f, i) => (
+          <div key={`${f.name}-${i}`} className="relative shrink-0 w-16 h-16 rounded-lg overflow-hidden bg-gray-900 ring-1 ring-white/10 flex items-center justify-center">
+            {f.type.startsWith('image/') && urls[i] ? <img src={urls[i]} alt="" decoding="async" className="w-full h-full object-cover" />
+              : f.type.startsWith('video/') && urls[i] ? <video src={`${urls[i]}#t=0.1`} preload="metadata" muted playsInline className="w-full h-full object-cover" />
+              : <span className="text-[10px] text-gray-300 px-1 text-center break-all line-clamp-3">{f.name}</span>}
+            <button onClick={() => onRemove(i)} aria-label="إزالة" className="absolute top-0.5 end-0.5 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center"><X size={12} /></button>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -2019,6 +2034,7 @@ function aiErrorMessage(code: string): string {
     case 'rate_limited': return 'استنى دقيقة وحاول تاني.';
     case 'daily_limit': return 'وصلت للحد اليومي لـ «اسأل KIX». جرّب بكرة.';
     case 'unauthorized': return 'سجّل الدخول من جديد وحاول تاني.';
+    case 'timeout': return 'الرد اتأخر أكتر من اللازم. جرّب تبعت تاني.';
     case 'offline': return 'أنت أوفلاين دلوقتي. KIX AI محتاج إنترنت عشان يدوّر ويجيب أحدث المعلومات، هيرجع يشتغل أول ما النت يرجع.';
     default: return 'اسأل KIX غير متاح الآن، حاول بعد شوية.';
   }
@@ -2028,10 +2044,10 @@ function aiErrorMessage(code: string): string {
 async function videoFrames(src: string, n = 4): Promise<string[]> {
   return new Promise(resolve => {
     const v = document.createElement('video');
-    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous';
+    v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.crossOrigin = 'anonymous';
     const out: string[] = [];
     let done = false;
-    const timer = window.setTimeout(() => finish(), 25000);
+    const timer = window.setTimeout(() => finish(), 14000); // whatever frames are ready by then are used
     const finish = () => { if (done) return; done = true; window.clearTimeout(timer); v.removeAttribute('src'); v.load(); resolve(out); };
     v.onerror = () => finish();
     v.onloadedmetadata = async () => {
@@ -2039,15 +2055,15 @@ async function videoFrames(src: string, n = 4): Promise<string[]> {
       if (!isFinite(d) || d <= 0) { finish(); return; }
       const vw = v.videoWidth || 640, vh = v.videoHeight || 360;
       const c = document.createElement('canvas');
-      c.width = Math.min(640, vw); c.height = Math.round(c.width * (vh / vw));
+      c.width = Math.min(512, vw); c.height = Math.round(c.width * (vh / vw));
       const ctx = c.getContext('2d');
       if (!ctx) { finish(); return; }
       for (let i = 0; i < n; i++) {
         const t = Math.min(Math.max(0, d - 0.1), Math.max(0.1, (d * (i + 0.5)) / n));
         try {
-          await new Promise<void>((res, rej) => { v.onseeked = () => res(); v.onerror = () => rej(new Error('seek')); v.currentTime = t; });
+          await new Promise<void>((res, rej) => { const to = window.setTimeout(() => rej(new Error('seek timeout')), 4500); v.onseeked = () => { window.clearTimeout(to); res(); }; v.onerror = () => { window.clearTimeout(to); rej(new Error('seek')); }; v.currentTime = t; });
           ctx.drawImage(v, 0, 0, c.width, c.height);
-          out.push(c.toDataURL('image/jpeg', 0.7));
+          out.push(c.toDataURL('image/jpeg', 0.6));
         } catch { break; }
       }
       finish();
@@ -2104,16 +2120,20 @@ function KixMark({ size = 32 }: { size?: number }) {
   return <span className="shrink-0 rounded-xl bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-violet-900/40" style={{ width: size, height: size }}><Sparkles size={Math.round(size * 0.5)} className="text-white" /></span>;
 }
 const KIX_THINK = ['بفكّر في الموضوع...', 'ثانية كده...', 'بقلّب الفكرة في دماغي...', 'بربط المعلومات ببعض...', 'قربت أطلّعلك إجابة تظبط...'];
-function KixThinking() {
-  const [i, setI] = useState(0);
-  useEffect(() => { const id = window.setInterval(() => setI(x => (x + 1) % KIX_THINK.length), 2200); return () => window.clearInterval(id); }, []);
+function KixThinking({ q = '' }: { q?: string }) {
+  const [sec, setSec] = useState(0);
+  useEffect(() => { const id = window.setInterval(() => setSec(x => x + 1), 1000); return () => window.clearInterval(id); }, []);
+  const topic = q.replace(/\s+/g, ' ').replace(/[؟?!.]+$/g, '').trim().slice(0, 34);
+  const steps = topic
+    ? [`بدوّر على «${topic}» في النت...`, 'بفتح أحدث المصادر وبقرا منها...', 'براجع الأرقام والتواريخ...', 'بجهّز الإجابة...']
+    : ['بدوّر في النت...', 'براجع المصادر...', 'بجهّز الإجابة...'];
+  const text = sec > 25 ? 'المصدر بطيء شوية، لسه شغال...' : steps[Math.min(steps.length - 1, Math.floor(sec / 3))];
   return (
-    <div className="flex items-center gap-3" style={{ animation: 'kixrise .3s ease both' }}>
+    <div className="flex items-center gap-3" style={{ animation: 'kixrise .22s ease both' }}>
       <span className="relative w-8 h-8 shrink-0">
-        <span className="absolute inset-0 rounded-xl bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 opacity-40 animate-ping" />
-        <span className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-violet-900/40"><Sparkles size={16} className="text-white" style={{ animation: 'kixspin 2.4s linear infinite' }} /></span>
+        <span className="relative w-8 h-8 rounded-xl kix-grad flex items-center justify-center"><Sparkles size={16} className="text-white" style={{ animation: 'kixspin 2.4s linear infinite' }} /></span>
       </span>
-      <span className="text-sm text-gray-400">{KIX_THINK[i]}</span>
+      <span className="text-sm text-gray-400" dir="auto">{text}</span>
     </div>
   );
 }
@@ -2131,6 +2151,10 @@ PEOPLE IN PHOTOS: you never identify a real person from their face or body. If t
 UNKNOWN: if something truly cannot be known or is not on the web (a private person, a private place, someone's friend), just say you don't know, like a person would ("معرفش يا <user name>"), and add what you can see or what would help. Never invent.
 VIDEOS: you get several frames sampled in order from one video, plus its caption/title when there is one. Read the on-screen text, subtitles, title cards, logos, watermarks, the setting, costumes and style, and search the web with those clues to find what it is (which film, series, show, clip, game, place). Give the best match with your confidence (\"يبدو إنه من فيلم كذا\"), or a few candidates in order, or say you don't know. You cannot hear the audio: say so when the answer depends on it. As with photos, never name a person from their face; use names printed in the video or its caption, or what the user tells you.\nCHATS: when asked about a chat, work from the provided messages and statistics, be specific and quote little.`;
 
+let kixFastOffUntil = 0;
+const kixTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> => new Promise<T>((res, rej) => { const t = window.setTimeout(() => rej(new Error('timeout')), ms); p.then(v => { window.clearTimeout(t); res(v); }, e => { window.clearTimeout(t); rej(e); }); });
+// Leftover markdown / citation marks never reach the screen.
+const kixTidy = (t: string): string => t.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/【[^】]*】/g, '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/^#{1,6}\s*/gm, '').replace(/^\s*[*-]\s+/gm, '• ').replace(/\n{3,}/g, '\n\n').trim();
 function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply, postCtx, screenShots }: {
   screenShots?: string[];
   postCtx?: { id: string; kind: 'video' | 'image' | 'text'; url: string; caption: string; author: string };
@@ -2163,6 +2187,9 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [side, setSide] = useState(false);
+  const noteKey = `kan_ai_note_${me.id}`;
+  const [note, setNote] = useState(() => { try { return localStorage.getItem(noteKey) ?? ''; } catch { return ''; } });
+  const saveNote = (v: string) => { setNote(v); try { localStorage.setItem(noteKey, v); } catch { /* ignore */ } };
   const [full, setFull] = useState(() => { try { return localStorage.getItem('kan_ai_full') === '1'; } catch { return false; } });
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -2273,9 +2300,21 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
     const needsWeb = true; // online: every answer searches the live web and opens the sources (the server skips greetings / translation by itself)
     const now = new Date();
     try {
-      const { data, error: fnError } = await supabase.functions.invoke('kan-ai', {
+      // Fast path: Gemini with live Google Search (needs GEMINI_API_KEY on the server). Any failure falls back to the normal path below.
+      if (sendImgs.length === 0 && !chatQ && !screenShots && Date.now() > kixFastOffUntil) {
+        try {
+          const fr = await kixTimeout(supabase.functions.invoke('kan-ai-gemini', { body: { query: (postCtx?.kind === 'text' ? `[المنشور المقصود: ${postCtx.caption.slice(0, 1200)}]\n` : '') + q, history: hist.slice(-12), note: note.trim().slice(0, 500), me: me.displayName } }), 22000);
+          const fd = fr.data as { response?: string; sources?: AISource[] } | null;
+          if (!fr.error && fd?.response) {
+            patch(sid, t => [...t, { role: 'ai', text: kixTidy(fd.response!), sources: Array.isArray(fd.sources) ? fd.sources.filter(x => /^https?:\/\//.test(x.url)).slice(0, 4) : undefined }]);
+            return;
+          }
+          kixFastOffUntil = Date.now() + 5 * 60_000;
+        } catch { kixFastOffUntil = Date.now() + 5 * 60_000; }
+      }
+      const { data, error: fnError } = await kixTimeout(supabase.functions.invoke('kan-ai', {
         body: {
-          query: (postCtx?.kind === 'text' ? `[المنشور المقصود: ${postCtx.caption.slice(0, 1200)}]\n` : '') + (sendFromVideo ? '[الصور المرفقة لقطات متتالية من فيديو واحد] ' : '') + (q || 'حلّل الصورة وقولّي إيه فيها') + (live && !chatQ ? `\n[تعليمات: النهاردة ${now.toISOString().slice(0, 10)}. دوّر على النت وافتح صفحات المصادر وتأكد من الرقم من أكتر من مصدر قبل ما ترد، واذكر المصدر وتاريخ آخر تحديث.]` : ''),
+          query: (note.trim() ? `[معلومات ثابتة عن المستخدم، التزم بيها دايماً: ${note.trim().slice(0, 500)}]\n` : '') + (postCtx?.kind === 'text' ? `[المنشور المقصود: ${postCtx.caption.slice(0, 1200)}]\n` : '') + (sendFromVideo ? '[الصور المرفقة لقطات متتالية من فيديو واحد] ' : '') + (q || 'حلّل الصورة وقولّي إيه فيها') + (live && !chatQ ? `\n[تعليمات: النهاردة ${now.toISOString().slice(0, 10)}. دوّر على النت وافتح صفحات المصادر وتأكد من الرقم من أكتر من مصدر قبل ما ترد، واذكر المصدر وتاريخ آخر تحديث.]` : ''),
           mode,
           context,
           stats,
@@ -2297,7 +2336,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
           fast: false,
           instructions: KIX_PERSONA + KIX_RULES + KIX_SEARCH_FIRST + KIX_ACCURACY + ` The user's name is ${me.displayName}.` + (screenShots ? ' You are the personal super-assistant of the whole KIX app. The attached images are what is on the user\'s screen RIGHT NOW: the first is a screenshot of the app screen, and a following image (if any) is the full frame of the video playing on it. When the user says "ده" / "هنا" / "اللي قدامي" they mean what you see on that screen. Read every visible clue (captions, names, subtitles, logos, watermarks), search the web to identify what a video or image is (film, series, clip, place), and say "يبدو إنه من فيلم كذا" with your confidence. If the screenshot shows nothing useful, say so.' : '') + (postCtx ? ` The user opened you from a post by ${postCtx.author}${postCtx.caption ? ' with this caption/title: "' + postCtx.caption.slice(0, 500) + '"' : ''}; the attached images come from that post.` : '') + (stats ? '\n\nCHAT STATISTICS (exact numbers computed on the device from the messages loaded in this chat; when asked about the chat, its activity, who talks more, times, media or habits, use these numbers, add smart insights, and never invent numbers):\n' + stats : ''),
         },
-      });
+      }), 75000);
       if (fnError) {
         let code = '';
         const res = (fnError as { context?: Response }).context;
@@ -2307,12 +2346,12 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
         setError(aiErrorMessage(code));
       } else {
         const d = data as { response?: string; sources?: AISource[] } | null;
-        const answer = (d?.response ?? '').trim() || '—';
+        const answer = kixTidy(d?.response ?? '') || '—';
         const sources = Array.isArray(d?.sources) ? d!.sources!.filter(x => /^https?:\/\//.test(x.url)).slice(0, 4) : undefined;
         patch(sid, t => [...t, { role: 'ai', text: answer, sources }]);
       }
     } catch {
-      setError(aiErrorMessage(navigator.onLine ? '' : 'offline'));
+      setError(aiErrorMessage(navigator.onLine ? 'timeout' : 'offline'));
     } finally {
       setLoading(false);
     }
@@ -2342,6 +2381,11 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                 <button onClick={() => void delSess(x.id)} className="shrink-0 p-2 text-gray-500 hover:text-red-400 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100" aria-label="مسح المحادثة"><Trash2 size={14} /></button>
               </div>
             ))}
+          </div>
+          <div className="shrink-0 border-t border-white/[0.06] p-3">
+            <p className="text-[11px] font-bold text-gray-500 mb-1.5">ذاكرة KIX عنك</p>
+            <textarea value={note} onChange={e => saveNote(e.target.value.slice(0, 500))} rows={3} dir="auto" placeholder="مثلاً: ناديني خالد، رد بالمصري، أنا بحب الكورة…" className="w-full resize-none rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2 text-[13px] text-white placeholder:text-gray-600 outline-none focus:border-white/25" />
+            <p className="text-[10px] text-gray-600 mt-1">بيفتكرها في كل محادثاتك.</p>
           </div>
         </aside>
 
@@ -2400,7 +2444,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                   </div>
                 </div>
               ))}
-              {loading && <KixThinking />}
+              {loading && <KixThinking q={[...turns].reverse().find(x => x.role === 'user')?.text ?? ''} />}
               {error && <div className="rounded-xl p-3 bg-red-500/10 border border-red-500/30 text-red-300 text-sm">{error}</div>}
               <div ref={endRef} />
             </div>
@@ -2686,8 +2730,12 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
       if (ok && e.cancelable && gLen(path) > 24) e.preventDefault();
     };
     const te = (e: TouchEvent) => { if (active && e.touches.length < (mode === 'one' ? 1 : 2)) end(); };
-    const md = (e: MouseEvent) => { if (e.altKey && e.button === 0 && enabled()) { e.preventDefault(); begin({ x: e.clientX, y: e.clientY }, 0, 'mouse'); } };
-    const mm = (e: MouseEvent) => add({ x: e.clientX, y: e.clientY });
+    const md = (e: MouseEvent) => {
+      if (e.button !== 0 || !enabled()) return;
+      if (e.altKey) { e.preventDefault(); begin({ x: e.clientX, y: e.clientY }, 0, 'mouse'); return; }
+      if (!skipEl(e.target) && !(e.target as HTMLElement | null)?.closest?.('a,button,img,[role=button]')) begin({ x: e.clientX, y: e.clientY }, 0, 'one');
+    };
+    const mm = (e: MouseEvent) => { if (!active) return; if (e.buttons === 0) { end(); return; } add({ x: e.clientX, y: e.clientY }); };
     const mu = () => end();
     window.addEventListener('touchstart', ts, { passive: true });
     window.addEventListener('touchmove', tm, { passive: false });
@@ -2857,6 +2905,7 @@ function GestureBoard({ uid, edit, onClose }: { uid: string; edit: KixGesture | 
     <SheetShell title={edit ? 'تعديل الإيماءة' : 'إيماءة جديدة'} onClose={onClose}>
       <div className="space-y-4 p-1">
         <div
+          data-kix-skip
           className="relative mx-auto w-full max-w-[300px] aspect-square rounded-3xl bg-gray-950 ring-1 ring-cyan-400/30 overflow-hidden"
           style={{ touchAction: 'none' }}
           onPointerDown={e => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); const p = rel(e); cur.current = { t0: Date.now(), pts: [p] }; setPts([p]); setNorm(null); setMsg(''); }}
@@ -3976,7 +4025,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
               {pollOpen && <PollComposer onClose={() => setPollOpen(false)} onSend={(q, o) => { setPollOpen(false); void send({ text: POLL_TAG + JSON.stringify({ q, o }) }); }} />}
               {openGame && (openGame.inviter === currentUser.id || openGame.invitee === currentUser.id) && <ChessGame game={openGame} games={games} meId={currentUser.id} me={currentUser} other={gameOpp(openGame)} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={[]} onChat={t => void send({ text: t })} />}
             </AnimatePresence>
-            {queue.length > 0 && <QueueChip count={queue.length} onClear={() => setQueue([])} />}
+            {queue.length > 0 && <QueueChip files={queue} onRemove={i => setQueue(q => q.filter((_, j) => j !== i))} onClear={() => setQueue([])} />}
             {Object.keys(ups).length > 0 && <UploadBar ups={ups} />}
             <div className="flex items-center gap-1.5">
               <button onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => { if (toolsOpen) { setToolsOpen(false); inputRef.current?.focus(); } else { setEmojiOpen(false); inputRef.current?.blur(); setToolsOpen(true); } }} className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-all ${toolsOpen ? 'bg-violet-600 text-white rotate-45' : 'bg-gray-800 text-gray-300 hover:text-white'}`} aria-label="المزيد"><Plus size={20} /></button>
@@ -15430,7 +15479,7 @@ function AnimationEntry({ uid }: { uid: string }) {
         {DIR === 'rtl' ? <ChevronLeft size={18} className="text-gray-500" /> : <ChevronRight size={18} className="text-gray-500" />}
       </button>
       {open && createPortal(
-        <div dir={DIR} className="kan-theme-text fixed inset-0 z-[160] bg-gray-950 text-white overflow-y-auto overscroll-contain">
+        <div dir={DIR} className="kan-theme-text fixed inset-0 z-[120] bg-gray-950 text-white overflow-y-auto overscroll-contain">
           <div className="sticky top-0 z-10 flex items-center justify-between px-4 py-3.5 bg-gray-950 border-b border-white/10">
             <h2 className="font-bold text-base flex items-center gap-2"><Wand2 size={18} /> الأنيميشن و KIX AI</h2>
             <button onClick={() => setOpen(false)} className="p-1.5 rounded-full hover:bg-white/10" aria-label="إغلاق"><X size={20} /></button>
@@ -17351,7 +17400,7 @@ function KixStore({ onPick, onClose, inline = false, startKind = 'sticker' }: { 
   const [noStill, setNoStill] = useState<Set<string>>(() => new Set());
   const [noAnim, setNoAnim] = useState<Set<string>>(() => new Set());
   const [animOk, setAnimOk] = useState<Set<string>>(() => new Set());
-  const [count, setCount] = useState(40);
+  const [count, setCount] = useState(18);
   const [favs, setFavs] = useState<StoreSticker[]>(readStoreFavs);
   const pressT = useRef(0);
   const pressed = useRef(false);
@@ -17393,12 +17442,12 @@ function KixStore({ onPick, onClose, inline = false, startKind = 'sticker' }: { 
   const okNet = net.filter(x => !bad.has(x.id));
   const favList = favs.filter(x => (x.kind ?? 'sticker') === kind);
   const all = cat === 'fav' ? favList : gifOnline ? okNet : [...ownLocal, ...local, ...okNet];
-  useEffect(() => { setCount(40); scrollRef.current?.scrollTo({ top: 0 }); }, [q, kind, cat]);
+  useEffect(() => { setCount(18); scrollRef.current?.scrollTo({ top: 0 }); }, [q, kind, cat]);
   const visible = all.slice(0, count);
   useEffect(() => {
     const el = moreRef.current; const rootEl = scrollRef.current;
     if (!el || !rootEl || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) setCount(c => c + 40); }, { root: rootEl, rootMargin: '500px' });
+    const io = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) setCount(c => c + 18); }, { root: rootEl, rootMargin: '500px' });
     io.observe(el);
     return () => io.disconnect();
   }, [all.length, count]);
@@ -19143,7 +19192,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
           <AnimatePresence>
             {pollOpen && <PollComposer onClose={() => setPollOpen(false)} onSend={(q, o) => { setPollOpen(false); void send({ text: POLL_TAG + JSON.stringify({ q, o }) }); }} />}
           </AnimatePresence>
-          {queue.length > 0 && <QueueChip count={queue.length} onClear={() => setQueue([])} />}
+          {queue.length > 0 && <QueueChip files={queue} onRemove={i => setQueue(q => q.filter((_, j) => j !== i))} onClear={() => setQueue([])} />}
             {Object.keys(ups).length > 0 && <UploadBar ups={ups} />}
           <div className="flex items-center gap-1.5">
             <button
