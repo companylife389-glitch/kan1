@@ -1078,12 +1078,13 @@ function fmtClock(t: number): string {
 const PLAYER_SPEEDS = [1, 1.25, 1.5, 1.75, 2, 0.5, 0.75];
 
 // KIX video player: big play button, double-tap to skip 10s, scrub bar with buffering, speed, volume, fullscreen.
-function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, viewAutoplay = false, onPrev, onNext }: {
+function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, viewAutoplay = false, tapUi = false, onPrev, onNext }: {
   src: string;
   poster?: string;
   className?: string;
   autoPlay?: boolean;
   viewAutoplay?: boolean; // Home feed: play while mostly on screen when the Autoplay setting is on
+  tapUi?: boolean; // autoplaying video: the bar / controls stay hidden until you tap the video
   onEnded?: () => void;
   onPrev?: () => void; // previous / next video buttons (shown only when given)
   onNext?: () => void;
@@ -1105,7 +1106,9 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [speedMenu, setSpeedMenu] = useState(false);
-  const [showUi, setShowUi] = useState(true);
+  const quiet = tapUi && (autoPlay || (viewAutoplay && kanAutoplayOn()));
+  const userTouched = useRef(false);
+  const [showUi, setShowUi] = useState(!quiet);
   const [scrubbing, setScrubbing] = useState(false);
   const [fs, setFs] = useState(false);
   const [flash, setFlash] = useState<{ side: 'back' | 'fwd'; n: number } | null>(null);
@@ -1137,6 +1140,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     hideTimer.current = window.setTimeout(() => setShowUi(false), 2800);
   };
   useEffect(() => {
+    if (quiet && !userTouched.current && !scrubbing && !speedMenu) { window.clearTimeout(hideTimer.current); setShowUi(false); return; }
     if (!playing || scrubbing || speedMenu) { window.clearTimeout(hideTimer.current); setShowUi(true); return; }
     poke();
     return () => window.clearTimeout(hideTimer.current);
@@ -1222,6 +1226,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   };
   const onSurfaceTap = (e: React.MouseEvent) => {
     e.stopPropagation();
+    userTouched.current = true;
     if (heldRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
@@ -1286,6 +1291,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const pct = dur > 0 ? (cur / dur) * 100 : 0;
   const bufPct = dur > 0 ? (buffered / dur) * 100 : 0;
   const wide = className.includes('w-auto');
+  const hidden = quiet && !userTouched.current;
 
   return (
     <div
@@ -1306,7 +1312,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
         preload="metadata"
         style={bri !== 1 ? { filter: `brightness(${bri})` } : undefined}
         className="block w-full h-full max-h-[inherit] object-contain"
-        onLoadedMetadata={e => { const v = e.currentTarget; setDur(v.duration || 0); try { const p = Number(localStorage.getItem(resumeKey)); if (!autoPlay && v.duration >= 120 && p > 5 && p < v.duration - 5) v.currentTime = p; } catch { /* storage unavailable */ } if (autoPlay) void v.play().catch(() => undefined); }}
+        onLoadedMetadata={e => { const v = e.currentTarget; setDur(v.duration || 0); try { const p = Number(localStorage.getItem(resumeKey)); if (!autoPlay && v.duration >= 120 && p > 5 && p < v.duration - 5) v.currentTime = p; } catch { /* storage unavailable */ } if (autoPlay) void v.play().catch(() => { v.muted = true; setMuted(true); void v.play().catch(() => undefined); }); }}
         onDurationChange={e => setDur(e.currentTarget.duration || 0)}
         onTimeUpdate={e => { if (!scrubbing) setCur(e.currentTarget.currentTime); }}
         onProgress={e => { const b = e.currentTarget.buffered; if (b.length) setBuffered(b.end(b.length - 1)); }}
@@ -1384,7 +1390,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
       )}
 
       {/* Centre controls (YouTube style): previous, play / pause, next. Shown with the controls, always white. */}
-      {(!playing || waiting || showUi) && (
+      {(hidden ? waiting : (!playing || waiting || showUi)) && (
         <div className="absolute inset-0 z-20 flex items-center justify-center gap-6 pointer-events-none">
           {onPrev && !waiting && <button onClick={e => { e.stopPropagation(); onPrev(); }} className="pointer-events-auto w-11 h-11 rounded-full bg-black/45 flex items-center justify-center" aria-label="الفيديو السابق"><SkipBack size={22} color="#fff" fill="#fff" /></button>}
           <button onClick={e => { e.stopPropagation(); if (!waiting) { toggle(); poke(); } }} className={`pointer-events-auto w-16 h-16 rounded-full flex items-center justify-center ${started && !waiting ? 'bg-black/50' : 'bg-gradient-to-br from-violet-600/90 to-cyan-500/90 shadow-lg shadow-violet-500/30'}`} aria-label={playing ? 'إيقاف' : 'تشغيل'}>
@@ -1397,7 +1403,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
       )}
 
       {/* Controls */}
-      <div className={`absolute inset-x-0 bottom-0 z-30 transition-opacity duration-200 ${showUi || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+      <div className={`absolute inset-x-0 bottom-0 z-30 transition-opacity duration-200 ${!hidden && (showUi || !playing) ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
         <div className="bg-gradient-to-t from-black/85 via-black/40 to-transparent pt-8 px-3 pb-2">
           <div
             ref={barRef}
@@ -1658,9 +1664,26 @@ async function uploadWithProgressOnce(
   });
 }
 
+// Smooth percentages: the number and the bar climb 1% at a time (never jump), however the browser reports progress.
+function useSmoothMap(target: Record<string, number>): Record<string, number> {
+  const [v, setV] = useState<Record<string, number>>(target);
+  const tRef = useRef(target); tRef.current = target;
+  useEffect(() => {
+    const id = window.setInterval(() => setV(cur => {
+      const t = tRef.current; let ch = false; const n: Record<string, number> = {};
+      for (const k of Object.keys(t)) { const c = cur[k] ?? 0; const g = t[k]; const nx = c < g ? c + 1 : g; n[k] = nx; if (nx !== c || !(k in cur)) ch = true; }
+      if (!ch && Object.keys(cur).length === Object.keys(t).length) return cur;
+      return n;
+    }), 18);
+    return () => window.clearInterval(id);
+  }, []);
+  return v;
+}
+
 function UploadBar({ ups }: { ups: Record<string, number> }) {
   const vals = Object.values(ups);
-  const pct = Math.round(vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length));
+  const realPct = Math.round(vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length));
+  const pct = useSmoothMap({ all: realPct }).all ?? 0;
   return (
     <div className="mb-2 px-1" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
       <div className="flex items-center justify-between text-[11px] text-gray-300 mb-1">
@@ -1783,7 +1806,7 @@ function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: 
         <input dir="auto" value={cur.caption} onChange={e => setCap(e.target.value)} placeholder="أضف تعليقاً..." className="flex-1 min-w-0 px-4 py-2.5 bg-white/10 rounded-full text-[16px] text-white placeholder-gray-400 focus:outline-none" />
         <button onClick={() => onSend(items.map(x => ({ file: x.file, caption: x.caption })))} className="w-11 h-11 rounded-full bg-gradient-to-br from-violet-600 to-cyan-500 flex items-center justify-center shrink-0" aria-label="إرسال"><Send size={19} color="#fff" className="-translate-x-0.5" /></button>
       </div>
-      {editing && <MediaEditor file={editing} onDone={f => { setItems(l => l.map(x => { if (x.file !== editing) return x; URL.revokeObjectURL(x.url); return { ...x, file: f, url: URL.createObjectURL(f) }; })); setEditing(null); }} onDelete={() => { setEditing(null); remove(); }} onCancel={() => setEditing(null)} />}
+      {editing && <MediaEditor file={editing} onSend={f => onSend(items.map(x => ({ file: x.file === editing ? f : x.file, caption: x.caption })))} onDone={f => { setItems(l => l.map(x => { if (x.file !== editing) return x; URL.revokeObjectURL(x.url); return { ...x, file: f, url: URL.createObjectURL(f) }; })); setEditing(null); }} onDelete={() => { setEditing(null); remove(); }} onCancel={() => setEditing(null)} />}
     </div>,
     document.body
   );
@@ -4294,7 +4317,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
 }
 
 // ============ Notifications ============
-type NotifType = 'like' | 'comment' | 'reply' | 'follow' | 'group_add';
+type NotifType = 'like' | 'comment' | 'reply' | 'follow' | 'group_add' | 'new_video';
 interface AppNotification {
   id: string; type: NotifType; actorId: string | null; postId: string | null; groupId: string | null; commentId: string | null;
   snippet: string; createdAt: number; read: boolean;
@@ -4804,6 +4827,7 @@ function notificationText(n: AppNotification): string {
     case 'comment': return `علّق على منشورك${n.snippet ? `: ${n.snippet}` : ''}`;
     case 'reply': return `ردّ على تعليقك${n.snippet ? `: ${n.snippet}` : ''}`;
     case 'follow': return 'بدأ بمتابعتك';
+    case 'new_video': return `نزّل فيديو جديد${n.snippet ? `: ${n.snippet}` : ''}`;
     default: return `أضافك إلى مجموعة ${n.snippet}`;
   }
 }
@@ -7865,7 +7889,7 @@ async function downloadFile(url: string, filename: string) {
         got += value.length;
         if (sink) await sink.write(value); else chunks.push(value);
         const now = performance.now();
-        if (now - last > 150) { last = now; downPatch(id, { got, pct: total > 0 ? Math.min(99, Math.round((got / total) * 100)) : 0 }); }
+        if (now - last > 60) { last = now; downPatch(id, { got, pct: total > 0 ? Math.min(99, Math.round((got / total) * 100)) : 0 }); }
       }
       downPatch(id, { got });
     }
@@ -7995,12 +8019,13 @@ function GlobalUploadBar({ onOpen }: { onOpen: () => void }) {
     ...downs.filter(j => !j.barHidden).map<Row>(j => ({ id: j.id, down: true, label: j.name, sub: j.note ?? (j.total ? `${formatBytes(j.got)} / ${formatBytes(j.total)}` : j.got ? formatBytes(j.got) : ''), pct: j.total ? j.pct : null, status: j.status, cancel: () => cancelDown(j.id), close: () => downPatch(j.id, { barHidden: true }) })),
     ...jobs.map<Row>(j => ({ id: j.id, down: false, label: j.label, sub: j.size ? formatBytes(j.size) : '', pct: Math.round(j.pct), status: j.status, cancel: () => cancelJob(j.id), close: () => dropJob(j.id) })),
   ];
+  const smRows = useSmoothMap(Object.fromEntries(rows.map(r => [r.id, r.status === 'done' ? 100 : (r.pct ?? 0)])));
   if (rows.length === 0) return null;
   return (
     <div className="fixed top-14 inset-x-0 z-50 px-3 pt-2 space-y-2 pointer-events-none">
       {rows.map(r => {
         const fail = r.status === 'fail'; const done = r.status === 'done';
-        const pct = r.pct === null ? 0 : Math.max(0, Math.min(100, r.pct));
+        const pct = r.pct === null ? 0 : Math.max(0, Math.min(100, smRows[r.id] ?? r.pct));
         const title = fail ? (r.down ? 'فشل التحميل' : 'فشل الرفع') : done ? (r.down ? 'تم التحميل' : 'تم النشر') : (r.down ? 'جاري تحميل الملف...' : 'جاري رفع الملف... لا تقفل التطبيق');
         return (
           <div key={r.id} className={`pointer-events-auto mx-auto max-w-md rounded-2xl backdrop-blur-xl border shadow-2xl px-3.5 py-2.5 ${fail ? 'bg-red-950/90 border-red-500/40 shadow-red-900/30' : done ? 'bg-gray-900/95 border-emerald-500/40' : 'bg-gray-900/95 border-white/10'}`}>
@@ -10185,7 +10210,12 @@ function PostCard({ post, setPosts, users, currentUser, onOpenProfile, focusComm
                 </button>
               </div>
             ) : post.media.type === 'video' ? (
-              post.isReel ? (
+              post.isReel && homeFeed ? (
+                <div className="relative mx-auto w-full max-w-xs aspect-[9/16] max-h-[75vh] rounded-xl overflow-hidden bg-black">
+                  <VideoPlayer src={post.media.url} poster={post.coverUrl} viewAutoplay tapUi className="w-full h-full" />
+                  <button onClick={e => { e.stopPropagation(); openReel(post.id); }} className="absolute top-2 right-2 z-40 px-2 py-0.5 rounded-full bg-black/55 text-white text-[11px]" aria-label="فتح الريل">🎬 ريل</button>
+                </div>
+              ) : post.isReel ? (
                 <button onClick={e => { e.stopPropagation(); openReel(post.id); }} className="relative block mx-auto w-full max-w-xs aspect-[9/16] max-h-[75vh] rounded-xl overflow-hidden bg-black active:scale-[0.985] transition-transform" aria-label="فتح الريل">
                   {post.coverUrl
                     ? <img decoding="async" src={post.coverUrl} alt="" className="w-full h-full object-cover pointer-events-none" />
@@ -10198,6 +10228,7 @@ function PostCard({ post, setPosts, users, currentUser, onOpenProfile, focusComm
                 src={post.media.url}
                 poster={post.coverUrl}
                 viewAutoplay={homeFeed}
+                tapUi={homeFeed}
                 className="w-full max-h-[75vh]"
               />
               )
@@ -11145,7 +11176,7 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
 
 // Videos already watched in this session (for the previous-video button).
 const kixTrail: string[] = [];
-function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile, onOpenRelated, onBack, wl, onToggleWl, subsOf, onChannel, isSub, onToggleSub, pls, onTogglePl, onCreatePl }: {
+function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile, onOpenRelated, onBack, wl, onToggleWl, subsOf, onChannel, isSub, onToggleSub, isNotify, onToggleNotify, pls, onTogglePl, onCreatePl }: {
   post: Post;
   users: User[];
   currentUser: User;
@@ -11161,6 +11192,8 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
   onChannel: (id: string) => void;
   isSub: (id: string) => boolean;
   onToggleSub: (id: string) => void;
+  isNotify: (id: string) => boolean;
+  onToggleNotify: (id: string) => void;
   pls: VidPlaylist[];
   onTogglePl: (plId: string, postId: string) => void;
   onCreatePl: (name: string, firstId?: string) => void;
@@ -11184,7 +11217,7 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
           <ChevronRight size={18} color="#fff" /> {t('رجوع')}
         </button>
         <div className="aspect-video w-full bg-black sm:rounded-xl overflow-hidden">
-          <VideoPlayer key={post.id} src={post.media!.url} poster={post.coverUrl} className="w-full h-full object-contain" onNext={related.length ? () => { kixTrail.push(post.id); onOpenRelated(related.find(r => r.id !== post.id)?.id ?? related[0].id); } : undefined} onPrev={kixTrail.length ? () => { const p = kixTrail.pop(); if (p) onOpenRelated(p); } : undefined} />
+          <VideoPlayer key={post.id} src={post.media!.url} poster={post.coverUrl} autoPlay tapUi className="w-full h-full object-contain" onNext={related.length ? () => { kixTrail.push(post.id); onOpenRelated(related.find(r => r.id !== post.id)?.id ?? related[0].id); } : undefined} onPrev={kixTrail.length ? () => { const p = kixTrail.pop(); if (p) onOpenRelated(p); } : undefined} />
         </div>
         <div className="px-4 sm:px-0 mt-3">
           <h1 className="text-lg font-bold text-white leading-snug">{post.title || 'فيديو'}</h1>
@@ -11204,6 +11237,11 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
                   className={`mr-auto px-4 py-1.5 rounded-full text-sm font-medium ${isFollowing ? 'bg-gray-800 text-gray-300' : 'kix-grad text-white'}`}
                 >
                   {isFollowing ? 'مشترك ✓' : 'اشتراك'}
+                </button>
+              )}
+              {author.id !== currentUser.id && isFollowing && (
+                <button onClick={() => onToggleNotify(author.id)} aria-label="إشعارات القناة" title={isNotify(author.id) ? 'إيقاف إشعارات القناة' : 'تفعيل إشعارات القناة'} className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${isNotify(author.id) ? 'kix-grad' : 'bg-gray-800'}`}>
+                  {isNotify(author.id) ? <Bell size={17} color="#fff" /> : <BellOff size={17} color="#fff" />}
                 </button>
               )}
             </div>
@@ -12040,17 +12078,28 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
   const [wl, setWl] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(wlKey) || '[]'); } catch { return []; } });
   const toggleWl = (id: string) => setWl(l => { const n = l.includes(id) ? l.filter(x => x !== id) : [id, ...l]; try { localStorage.setItem(wlKey, JSON.stringify(n)); } catch { /* ignore */ } return n; });
   // Subscribing to a channel is separate from following: following someone does not subscribe you to their videos.
-  const [subRows, setSubRows] = useState<{ user_id: string; channel_id: string }[]>([]);
+  const [subRows, setSubRows] = useState<{ user_id: string; channel_id: string; notify?: boolean }[]>([]);
   useEffect(() => {
     let dead = false;
     void (async () => {
-      const { data } = await supabase.from('channel_subs').select('user_id, channel_id').limit(10000);
-      if (!dead && data) setSubRows(data as { user_id: string; channel_id: string }[]);
+      let { data, error } = await supabase.from('channel_subs').select('user_id, channel_id, notify').limit(10000);
+      if (error) { const r = await supabase.from('channel_subs').select('user_id, channel_id').limit(10000); data = r.data as typeof data; } // the notify column may not exist yet
+      if (!dead && data) setSubRows(data as { user_id: string; channel_id: string; notify?: boolean }[]);
     })();
     return () => { dead = true; };
   }, []);
   const isSub = (id: string) => subRows.some(r => r.user_id === currentUser.id && r.channel_id === id);
   const subsOf = (id: string) => subRows.filter(r => r.channel_id === id).length;
+  const notifyOf = (id: string) => subRows.some(r => r.user_id === currentUser.id && r.channel_id === id && r.notify === true);
+  const toggleNotify = async (id: string) => {
+    if (!isSub(id)) return;
+    const next = !notifyOf(id);
+    const setN = (v: boolean) => setSubRows(r => r.map(x => (x.user_id === currentUser.id && x.channel_id === id ? { ...x, notify: v } : x)));
+    setN(next);
+    if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') { try { await Notification.requestPermission(); } catch { /* ignore */ } }
+    const { error } = await supabase.from('channel_subs').update({ notify: next }).eq('user_id', currentUser.id).eq('channel_id', id);
+    if (error) setN(!next);
+  };
   const toggleSub = async (id: string) => {
     if (id === currentUser.id) return;
     const had = isSub(id);
@@ -12171,6 +12220,8 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
         subsOf={subsOf}
         isSub={isSub}
         onToggleSub={id => void toggleSub(id)}
+        isNotify={notifyOf}
+        onToggleNotify={id => void toggleNotify(id)}
         pls={pls}
         onTogglePl={(p, v) => void togglePl(p, v)}
         onCreatePl={(n, f) => void createPl(n, f)}
@@ -12207,6 +12258,7 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
             <div className="text-xs text-gray-400">{subsOf(channelUser.id)} مشترك · {videos.filter(v => v.userId === channelUser.id).length} فيديو</div>
           </div>
           {channelUser.id !== currentUser.id && <button onClick={() => void toggleSub(channelUser.id)} className={`px-4 py-1.5 rounded-full text-sm font-semibold inline-flex items-center gap-1.5 ${isSub(channelUser.id) ? 'kan-chip' : 'kan-chip-on'}`}>{isSub(channelUser.id) ? <><Bell size={15} />مشترك</> : 'اشتراك'}</button>}
+          {channelUser.id !== currentUser.id && isSub(channelUser.id) && <button onClick={() => void toggleNotify(channelUser.id)} aria-label="إشعارات القناة" title={notifyOf(channelUser.id) ? 'إيقاف إشعارات القناة' : 'تفعيل إشعارات القناة'} className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${notifyOf(channelUser.id) ? 'kix-grad' : 'bg-gray-800'}`}>{notifyOf(channelUser.id) ? <Bell size={17} color="#fff" /> : <BellOff size={17} color="#fff" />}</button>}
           <button onClick={() => setChannel(null)} className="p-1.5 text-gray-400" aria-label="إغلاق القناة"><X size={18} /></button>
         </div>
       ) : (
@@ -12315,6 +12367,7 @@ function PublishQueue({ setPosts, userId }: { setPosts: React.Dispatch<React.Set
     setBusy(null);
   };
 
+  const smj = useSmoothMap(Object.fromEntries(jobs.map(j => [j.id, Math.round(j.pct)])));
   return (
     <div className="mb-3 space-y-2">
       <input ref={musicRef} type="file" accept="audio/*" className="hidden" onChange={e => {
@@ -12329,12 +12382,12 @@ function PublishQueue({ setPosts, userId }: { setPosts: React.Dispatch<React.Set
               {job.status === 'run' ? t('جارٍ النشر...') : job.status === 'done' ? t('تم النشر') : t('تعذّر النشر، حاول مرة أخرى')}{job.label ? ` · ${job.label}` : ''}
             </span>
             {job.status === 'run'
-              ? <span className="flex items-center gap-2"><span className="tabular-nums font-bold text-white">{job.pct}%</span><button onClick={() => cancelJob(job.id)} aria-label="إلغاء الرفع" className="p-1 text-red-400 hover:text-white"><X size={14} /></button></span>
+              ? <span className="flex items-center gap-2"><span className="tabular-nums font-bold text-white">{smj[job.id] ?? job.pct}%</span><button onClick={() => cancelJob(job.id)} aria-label="إلغاء الرفع" className="p-1 text-red-400 hover:text-white"><X size={14} /></button></span>
               : <button onClick={() => dropJob(job.id)} aria-label="إغلاق" className="p-1 text-gray-400 hover:text-white"><X size={14} /></button>}
           </div>
           {job.status === 'run' && (
-            <div className="mt-2 h-1.5 rounded-full bg-white/10 overflow-hidden" role="progressbar" aria-valuenow={job.pct} aria-valuemin={0} aria-valuemax={100}>
-              <div className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-[width] duration-150" style={{ width: `${job.pct}%` }} />
+            <div className="mt-2 h-1.5 rounded-full bg-white/10 overflow-hidden" role="progressbar" aria-valuenow={smj[job.id] ?? job.pct} aria-valuemin={0} aria-valuemax={100}>
+              <div className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400" style={{ width: `${smj[job.id] ?? job.pct}%` }} />
             </div>
           )}
           {job.status === 'done' && job.postId && (
@@ -14964,13 +15017,14 @@ function SearchTab({ users, posts, currentUser, setUsers, onStartChat, onOpenPro
 // ============ "تحميلاتي": files being downloaded to this device (and finished ones), with % and cancel ============
 function MyFilesPanel() {
   const downs = useSyncExternalStore(downSubscribe, downSnapshot);
+  const smD = useSmoothMap(Object.fromEntries(downs.map(j => [j.id, j.status === 'done' ? 100 : j.pct])));
   if (downs.length === 0) return <div className="text-center py-10"><Download size={28} className="mx-auto text-gray-700 mb-2" /><p className="text-gray-500 text-sm">مفيش ملفات بتتحمّل دلوقتي</p><p className="text-gray-600 text-xs mt-1">أي ملف تحمّله على جهازك هيظهر هنا بنسبة التحميل وتقدر تلغيه</p></div>;
   return (
     <div className="space-y-3">
       {[...downs].reverse().map(j => {
         const fail = j.status === 'fail'; const done = j.status === 'done';
         const known = j.total > 0;
-        const pct = Math.max(0, Math.min(100, done ? 100 : j.pct));
+        const pct = Math.max(0, Math.min(100, done ? 100 : (smD[j.id] ?? j.pct)));
         return (
           <div key={j.id} className="rounded-2xl bg-gray-900 border border-gray-800 px-4 py-3">
             <div className="flex items-center gap-3">
@@ -15867,15 +15921,31 @@ function AccountsCard({ currentUser }: { currentUser: User }) {
 
 
 // ============ Photo editor before sending: draw with a pen / highlighter, undo, delete, then "done" ============
-function MediaEditor({ file, onDone, onDelete, onCancel }: { file: File; onDone: (f: File) => void; onDelete: () => void; onCancel: () => void }) {
+type EdItem = { id: string; k: 'e' | 'i'; v: string; x: number; y: number; s: number };
+// Photo editor (opens on top of the send preview): draw, colour filters, emoji, stickers. "تم" keeps the edit, "إرسال" sends right away.
+function MediaEditor({ file, onDone, onDelete, onCancel, onSend }: { file: File; onDone: (f: File) => void; onDelete: () => void; onCancel: () => void; onSend?: (f: File) => void }) {
   useBackLayer(true, onCancel);
   const cvs = useRef<HTMLCanvasElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const [tool, setTool] = useState<'draw' | 'filter' | 'emoji'>('draw');
   const [color, setColor] = useState('#ef4444');
   const [size, setSize] = useState(6);
   const [hl, setHl] = useState(false);
   const [ready, setReady] = useState(false);
+  const [dim, setDim] = useState({ w: 0, h: 0 });
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [thumb, setThumb] = useState('');
+  const [flt, setFlt] = useState(0);
+  const [cat, setCat] = useState('all');
+  const [eg, setEg] = useState(0);
+  const [items, setItems] = useState<EdItem[]>([]);
+  const [sel, setSel] = useState('');
+  const [stk, setStk] = useState<{ id: string; url: string }[]>([]);
+  const [busy, setBusy] = useState(false);
   const hist = useRef<ImageData[]>([]);
   const last = useRef<{ x: number; y: number } | null>(null);
+  const dragId = useRef('');
   useEffect(() => {
     let off = false;
     void (async () => {
@@ -15885,13 +15955,41 @@ function MediaEditor({ file, onDone, onDelete, onCancel }: { file: File; onDone:
         const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
         const c = cvs.current!; c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
         c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+        const th = document.createElement('canvas'); const tk = 96 / Math.max(bmp.width, bmp.height);
+        th.width = Math.max(1, Math.round(bmp.width * tk)); th.height = Math.max(1, Math.round(bmp.height * tk));
+        th.getContext('2d')!.drawImage(bmp, 0, 0, th.width, th.height);
+        setThumb(th.toDataURL('image/jpeg', 0.7));
+        setDim({ w: c.width, h: c.height });
         setReady(true);
       } catch { onCancel(); }
     })();
     return () => { off = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The picture is shown as large as the screen allows; the emoji / sticker layer sits on exactly the same box.
+  useEffect(() => {
+    const fit = () => {
+      const el = host.current; if (!el || !dim.w) return;
+      const k = Math.min((el.clientWidth - 16) / dim.w, (el.clientHeight - 16) / dim.h);
+      setBox({ w: Math.max(1, Math.floor(dim.w * k)), h: Math.max(1, Math.floor(dim.h * k)) });
+    };
+    fit();
+    const el = host.current; if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(fit); ro.observe(el);
+    return () => ro.disconnect();
+  }, [dim]);
+  // The stickers you saved (small icons above "تم / إرسال").
+  useEffect(() => {
+    let off = false; const urls: string[] = [];
+    void stkAll().then(l => {
+      if (off) return;
+      setStk(l.filter(s => s.kind === 'image').slice(0, 60).map(s => { const u = URL.createObjectURL(s.blob); urls.push(u); return { id: s.id, url: u }; }));
+    }).catch(() => undefined);
+    return () => { off = true; urls.forEach(u => URL.revokeObjectURL(u)); };
+  }, []);
   const at = (e: React.PointerEvent) => { const c = cvs.current!, r = c.getBoundingClientRect(); return { x: (e.clientX - r.left) * (c.width / r.width), y: (e.clientY - r.top) * (c.height / r.height) }; };
   const down = (e: React.PointerEvent) => {
+    setSel('');
+    if (tool !== 'draw') return;
     e.preventDefault(); try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
     const c = cvs.current!; hist.current.push(c.getContext('2d')!.getImageData(0, 0, c.width, c.height)); if (hist.current.length > 25) hist.current.shift();
     last.current = at(e);
@@ -15904,29 +16002,124 @@ function MediaEditor({ file, onDone, onDelete, onCancel }: { file: File; onDone:
   };
   const up = () => { last.current = null; };
   const undo = () => { const h = hist.current.pop(); if (h) cvs.current!.getContext('2d')!.putImageData(h, 0, 0); };
-  const done = () => {
-    const c = cvs.current; if (!c) return;
-    const edited = hist.current.length > 0;
-    if (!edited) { onDone(file); return; }
-    c.toBlob(b => { if (!b) { onDone(file); return; } onDone(new File([b], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' })); }, 'image/jpeg', 0.92);
+  const addItem = (k: 'e' | 'i', v: string) => { const id = crypto.randomUUID(); setItems(l => [...l, { id, k, v, x: 50, y: 50, s: k === 'e' ? 22 : 30 }]); setSel(id); };
+  const itemDown = (e: React.PointerEvent, id: string) => { e.stopPropagation(); e.preventDefault(); setSel(id); dragId.current = id; try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ } };
+  const itemMove = (e: React.PointerEvent) => {
+    const id = dragId.current, w = wrap.current; if (!id || !w) return;
+    const r = w.getBoundingClientRect();
+    const x = Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100)), y = Math.max(0, Math.min(100, ((e.clientY - r.top) / r.height) * 100));
+    setItems(l => l.map(i => (i.id === id ? { ...i, x, y } : i)));
+  };
+  const itemUp = () => { dragId.current = ''; };
+  const selItem = items.find(i => i.id === sel);
+  const loadImg = (u: string) => new Promise<HTMLImageElement>((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('img')); im.src = u; });
+  // Puts the drawing, the colour filter and the emoji / stickers into one picture.
+  const bake = async (): Promise<File> => {
+    const c = cvs.current; if (!c) return file;
+    if (hist.current.length === 0 && flt === 0 && items.length === 0) return file;
+    const out = document.createElement('canvas'); out.width = c.width; out.height = c.height;
+    const g = out.getContext('2d')!;
+    if (flt > 0 && 'filter' in g) {
+      g.filter = STORY_FILTERS[flt]?.f ?? 'none'; g.drawImage(c, 0, 0); g.filter = 'none';
+      const fx = STORY_FILTERS[flt]?.fx; if (fx) paintStoryFx(g, out.width, out.height, fx, 1);
+    } else g.drawImage(c, 0, 0);
+    for (const it of items) {
+      const px = (out.width * it.s) / 100, cx = (out.width * it.x) / 100, cy = (out.height * it.y) / 100;
+      if (it.k === 'e') { g.font = `${px * 0.85}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.fillText(it.v, cx, cy); }
+      else { try { const im = await loadImg(it.v); const h = (px * im.height) / im.width; g.drawImage(im, cx - px / 2, cy - h / 2, px, h); } catch { /* skip this sticker */ } }
+    }
+    const blob = await new Promise<Blob | null>(r => out.toBlob(r, 'image/jpeg', 0.92));
+    return blob ? new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  };
+  const finish = async (send: boolean) => {
+    if (busy) return; setBusy(true);
+    try { const f = await bake(); if (send && onSend) onSend(f); else onDone(f); } catch { onDone(file); }
+    setBusy(false);
   };
   const colors = ['#ef4444', '#facc15', '#22c55e', '#06b6d4', '#7c3aed', '#ec4899', '#ffffff', '#000000'];
+  const tb = (k: 'draw' | 'filter' | 'emoji', label: string, icon: React.ReactNode) => (
+    <button key={k} onClick={() => { setTool(k); setSel(''); }} aria-label={label} title={label} className={`w-10 h-10 rounded-full flex items-center justify-center ${tool === k ? 'kix-grad' : 'bg-white/10'}`}>{icon}</button>
+  );
+  const catList = STORY_FILTER_CATS.find(c => c.id === cat)?.list ?? STORY_FILTER_ORDER;
   return createPortal(
-    <div dir={DIR} className="kix-force-dark fixed inset-x-0 z-[175] flex flex-col bg-black text-white" style={KB_BOX}>
+    <div dir={DIR} className="kix-force-dark fixed inset-x-0 z-[215] flex flex-col bg-black text-white" style={KB_BOX}>
       <div className="flex items-center gap-2 px-3 py-2" style={{ paddingTop: 'max(8px, env(safe-area-inset-top))' }}>
-        <button onClick={onCancel} className="p-2 rounded-full bg-white/10" aria-label="إغلاق"><X size={18} /></button>
+        <button onClick={onCancel} className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center" aria-label="إغلاق"><X size={18} color="#fff" /></button>
+        {tb('draw', 'رسم', <Pencil size={18} color="#fff" />)}
+        {tb('filter', 'فلاتر الألوان', <Palette size={18} color="#fff" />)}
+        {tb('emoji', 'إيموجي', <Smile size={18} color="#fff" />)}
         <div className="flex-1" />
         <button onClick={undo} className="px-3 py-1.5 rounded-full bg-white/10 text-xs">تراجع</button>
-        <button onClick={onDelete} className="px-3 py-1.5 rounded-full bg-red-500/80 text-xs font-bold">حذف الصورة</button>
+        <button onClick={onDelete} className="w-10 h-10 rounded-full bg-red-500/80 flex items-center justify-center" aria-label="حذف الصورة"><Trash2 size={17} color="#fff" /></button>
       </div>
-      <div className="flex-1 min-h-0 flex items-center justify-center p-2">
-        <canvas ref={cvs} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} className={`max-w-full max-h-full rounded-lg ${ready ? '' : 'opacity-0'}`} style={{ touchAction: 'none', objectFit: 'contain' }} />
+      <div ref={host} className="flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+        <div ref={wrap} className={`relative ${ready && box.w ? '' : 'opacity-0'}`} style={{ width: box.w || undefined, height: box.h || undefined }}>
+          <canvas ref={cvs} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} className="block rounded-lg" style={{ width: '100%', height: '100%', touchAction: 'none', filter: flt > 0 ? STORY_FILTERS[flt].f : undefined }} />
+          {flt > 0 && <div className="absolute inset-0 overflow-hidden rounded-lg pointer-events-none"><FilterFx i={flt} /></div>}
+          <div className="absolute inset-0 pointer-events-none z-10">
+            {items.map(it => (
+              <div key={it.id} onPointerDown={e => itemDown(e, it.id)} onPointerMove={itemMove} onPointerUp={itemUp} onPointerCancel={itemUp}
+                className={`absolute pointer-events-auto touch-none cursor-grab ${sel === it.id ? 'outline outline-2 outline-dashed outline-cyan-300 rounded-lg' : ''}`}
+                style={{ left: `${it.x}%`, top: `${it.y}%`, transform: 'translate(-50%,-50%)', width: `${it.s}%`, lineHeight: 1, textAlign: 'center' }}>
+                {it.k === 'e' ? <span style={{ fontSize: box.w * it.s / 100 * 0.85, lineHeight: 1, display: 'block' }}>{it.v}</span> : <img src={it.v} alt="" draggable={false} className="w-full h-auto select-none pointer-events-none" />}
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
-      <div className="flex items-center gap-2 px-3 py-2 overflow-x-auto no-scrollbar" style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}>
-        {colors.map(c => <button key={c} onClick={() => setColor(c)} className="shrink-0 w-7 h-7 rounded-full" style={{ background: c, boxShadow: color === c ? '0 0 0 2px #06b6d4' : 'inset 0 0 0 1px rgba(255,255,255,.3)' }} aria-label={c} />)}
-        <button onClick={() => setHl(v => !v)} className={`shrink-0 px-3 py-1.5 rounded-full text-xs ${hl ? 'kix-grad font-bold' : 'bg-white/10'}`}>هايلايتر</button>
-        <input type="range" min={2} max={24} value={size} onChange={e => setSize(Number(e.target.value))} className="shrink-0 w-24" aria-label="الحجم" />
-        <button onClick={done} className="shrink-0 ms-auto px-5 py-2 rounded-full kix-grad text-sm font-bold">تم</button>
+      {selItem && (
+        <div className="flex items-center gap-3 px-4 py-1.5">
+          <span className="text-xs text-white/70">الحجم</span>
+          <input type="range" min={8} max={90} value={selItem.s} onChange={e => { const v = Number(e.target.value); setItems(l => l.map(i => (i.id === selItem.id ? { ...i, s: v } : i))); }} className="flex-1" aria-label="حجم العنصر" />
+          <button onClick={() => { setItems(l => l.filter(i => i.id !== selItem.id)); setSel(''); }} className="w-8 h-8 rounded-full bg-red-500/80 flex items-center justify-center" aria-label="حذف العنصر"><Trash2 size={15} color="#fff" /></button>
+        </div>
+      )}
+      <div className="px-3 py-2 min-h-[64px]">
+        {tool === 'draw' && (
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+            {colors.map(c => <button key={c} onClick={() => setColor(c)} className="shrink-0 w-7 h-7 rounded-full" style={{ background: c, boxShadow: color === c ? '0 0 0 2px #06b6d4' : 'inset 0 0 0 1px rgba(255,255,255,.3)' }} aria-label={c} />)}
+            <button onClick={() => setHl(v => !v)} className={`shrink-0 px-3 py-1.5 rounded-full text-xs ${hl ? 'kix-grad font-bold' : 'bg-white/10'}`}>هايلايتر</button>
+            <input type="range" min={2} max={24} value={size} onChange={e => setSize(Number(e.target.value))} className="shrink-0 w-24" aria-label="الحجم" />
+          </div>
+        )}
+        {tool === 'filter' && (
+          <div>
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar mb-2">
+              {STORY_FILTER_CATS.map(c => <button key={c.id} onClick={() => setCat(c.id)} className={`shrink-0 px-3 py-1 rounded-full text-xs ${cat === c.id ? 'kix-grad font-bold' : 'bg-white/10'}`}>{c.l}</button>)}
+            </div>
+            <div className="flex gap-2 overflow-x-auto no-scrollbar">
+              {catList.map(i => (
+                <button key={i} onClick={() => setFlt(i)} className="shrink-0 w-16 text-center">
+                  <div className={`relative w-16 h-16 rounded-lg overflow-hidden bg-white/10 ${flt === i ? 'ring-2 ring-cyan-400' : ''}`}>
+                    {thumb && <img src={thumb} alt="" className="w-full h-full object-cover" style={{ filter: STORY_FILTERS[i].f }} />}
+                    <FilterFx i={i} />
+                  </div>
+                  <div className="text-[10px] mt-1 truncate text-white/80">{STORY_FILTERS[i].n}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {tool === 'emoji' && (
+          <div>
+            <div className="flex gap-1 overflow-x-auto no-scrollbar mb-1.5">
+              {EMOJI_GROUPS.map((g, i) => <button key={i} onClick={() => setEg(i)} className={`shrink-0 w-9 h-9 rounded-full text-lg flex items-center justify-center ${eg === i ? 'bg-white/25' : 'bg-white/5'}`}>{g.icon}</button>)}
+            </div>
+            <div className="grid grid-cols-8 gap-1 max-h-32 overflow-y-auto">
+              {kanSafeEmoji(EMOJI_GROUPS[eg]?.items ?? []).map(em => <button key={em} onClick={() => addItem('e', em)} className="h-9 text-2xl flex items-center justify-center active:scale-90">{em}</button>)}
+            </div>
+          </div>
+        )}
+      </div>
+      {stk.length > 0 && (
+        <div className="flex items-center gap-2 px-3 pb-1.5 overflow-x-auto no-scrollbar">
+          <span className="shrink-0 text-[11px] text-white/60">ملصقات</span>
+          {stk.map(s => <button key={s.id} onClick={() => addItem('i', s.url)} className="shrink-0 w-9 h-9 rounded-lg bg-white/10 p-0.5 active:scale-90"><img src={s.url} alt="" className="w-full h-full object-contain" /></button>)}
+        </div>
+      )}
+      <div className="flex items-center gap-2 px-3 pt-1" style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}>
+        <button onClick={() => void finish(false)} disabled={busy} className="flex-1 py-2.5 rounded-full bg-white/15 text-sm font-bold disabled:opacity-50">تم</button>
+        {onSend && <button onClick={() => void finish(true)} disabled={busy} className="flex-1 py-2.5 rounded-full kix-grad text-sm font-bold disabled:opacity-50">إرسال</button>}
       </div>
     </div>,
     document.body,
