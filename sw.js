@@ -147,6 +147,8 @@ self.addEventListener('fetch', (event) => {
       } catch (e) {
         const saved = await cache.match(shellKey);
         if (saved) return saved;
+        // Nothing saved yet: the connection is only slow, so wait for the real page instead of claiming there is no internet.
+        try { const slow = await fetch(req); if (slow.ok && slow.type === 'basic') cache.put(shellKey, slow.clone()); return slow; } catch (e2) { /* really offline */ }
         return new Response(
           '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body dir="rtl" style="font-family:sans-serif;background:#030712;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><p>لا يوجد اتصال بالإنترنت. حاول مرة أخرى.</p>',
           { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }

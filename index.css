@@ -266,3 +266,31 @@ html, body { touch-action: pan-x pan-y; }
 
 /* Gradient palette tokens */
 :root { --kan-grad: linear-gradient(135deg, #7c3aed, #06b6d4); --kan-grad-soft: linear-gradient(135deg, rgba(124,58,237,.18), rgba(6,182,212,.12)); --kan-hairline: rgba(255,255,255,.14); }
+
+/* KIX AI and other always-dark screens keep the KIX dark palette in every theme (no dark text on a dark screen). */
+.kix-force-dark {
+  --color-white: #ffffff;
+  --color-gray-50: #f5f5fb; --color-gray-100: #ebebf6; --color-gray-200: #d9d9ee; --color-gray-300: #cfcfe6;
+  --color-gray-400: #b3b3d6; --color-gray-500: #9a9ac0; --color-gray-600: #4f4f75; --color-gray-700: #35355a;
+  --color-gray-800: #23233f; --color-gray-900: #15152b; --color-gray-950: #0b0b1a;
+  --color-violet-100: #ede9fe; --color-violet-200: #ddd6fe; --color-violet-300: #c4b5fd; --color-violet-400: #a78bfa; --color-violet-500: #8b5cf6;
+  --color-cyan-300: #67e8f9; --color-cyan-400: #22d3ee; --color-fuchsia-300: #f0abfc; --color-fuchsia-400: #e879f9;
+  --color-emerald-300: #6ee7b7; --color-emerald-400: #34d399; --color-emerald-500: #10b981; --color-green-400: #4ade80;
+  --color-rose-200: #fecdd3; --color-rose-300: #fda4af; --color-rose-400: #fb7185; --color-red-300: #fca5a5; --color-red-400: #f87171;
+  --color-amber-300: #fcd34d; --color-amber-400: #fbbf24; --color-yellow-300: #fde047; --color-yellow-400: #facc15; --color-yellow-500: #eab308;
+  --color-pink-300: #f9a8d4; --color-teal-300: #5eead4; --color-teal-400: #2dd4bf; --color-sky-300: #7dd3fc; --color-indigo-300: #a5b4fc;
+  color-scheme: dark;
+}
+
+/* Social-app look in every theme: no card boxes. Panels sit flat on the page with a hairline under them.
+   Popups, sheets and menus (anything fixed / absolute) are left alone. Colours are unchanged. */
+[class~='bg-gray-900'][class~='border-gray-800']:is([class~='rounded-2xl'], [class~='rounded-xl'], [class~='rounded-3xl']):not(.fixed, .fixed *, .absolute, .absolute *) {
+  background: transparent;
+  border-width: 0 0 1px 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Stable on every device: the page never scrolls sideways and fills the real screen height. */
+html, body { overflow-x: clip; }
+#root { min-height: 100dvh; }

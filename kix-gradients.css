@@ -12,3 +12,10 @@ html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
 
 /* Fast + smooth: every transition is short and uses one easing curve (keyboard, emoji, sheets, buttons). */
 *, *::before, *::after { transition-duration: .15s !important; transition-timing-function: cubic-bezier(.2, .8, .2, 1) !important; }
+
+/* Keyboard open: the bottom bar steps out of the way instead of jumping above the keyboard. */
+html[data-kb="1"] .kix-bottom-nav { transform: translateY(110%); visibility: hidden; pointer-events: none; transition: none !important; }
+/* Touch phones: the bar goes the instant a text field is focused, before the keyboard starts moving (no push up and back). */
+@media (pointer: coarse) { html[data-typing="1"] .kix-bottom-nav { transform: translateY(110%); visibility: hidden; pointer-events: none; transition: none !important; } }
+/* Boxes that follow the keyboard (chat, comments, KIX AI) must move with it, never glide behind it. */
+[style*="--kix-v"] { transition: none !important; }

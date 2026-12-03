@@ -2276,7 +2276,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   // Wake the function up while the person is typing, so the first answer is not the slow one.
   useEffect(() => {
     const u = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-    if (u && navigator.onLine) void fetch(`${u}/functions/v1/kan-ai`, { method: 'OPTIONS' }).catch(() => undefined);
+    if (u) void fetch(`${u}/functions/v1/kan-ai`, { method: 'OPTIONS' }).catch(() => undefined);
   }, []);
   const chatImgs = messages.filter(m => (m.media?.type === 'image' && !isStickerName(m.media.name)) || m.media?.type === 'video').slice(-12).reverse();
   const [pickOpen, setPickOpen] = useState(false);
@@ -2324,7 +2324,6 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   const ask = async (text: string, mode?: AIMode) => {
     const q = text.trim();
     if ((!q && imgs.length === 0) || loading || mediaBusy) return;
-    if (!navigator.onLine) { setError(aiErrorMessage('offline')); return; } // offline: KIX AI never touches the network
     const sendImgs = imgs;
     const sendFromVideo = fromVideo;
     let sid = activeId;
@@ -2344,18 +2343,19 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
     const live = /(سجل|أهداف|اهداف|جول|نتيجة|ماتش|مباراة|سعر|دولار|أخبار|اخبار|النهارد|امبارح|آخر|اخر |حالي|دلوقتي|مين|فين|امتى|كام|عدد|ترتيب|جدول|طقس|الجو|latest|today|score|price|stats|who|where|when|how many)/i.test(q) || /\d{4}/.test(q);
     const needsWeb = true; // online: every answer searches the live web and opens the sources (the server skips greetings / translation by itself)
     const now = new Date();
+    const instr = KIX_PERSONA + KIX_RULES + KIX_SEARCH_FIRST + KIX_ACCURACY + ` The user's name is ${me.displayName}.` + (screenShots ? ' You are the personal super-assistant of the whole KIX app. The attached images are what is on the user\'s screen RIGHT NOW: the first is a screenshot of the app screen, and a following image (if any) is the full frame of the video playing on it. When the user says "ده" / "هنا" / "اللي قدامي" they mean what you see on that screen. Read every visible clue (captions, names, subtitles, logos, watermarks), search the web to identify what a video or image is (film, series, clip, place), and say "يبدو إنه من فيلم كذا" with your confidence. If the screenshot shows nothing useful, say so.' : '') + (postCtx ? ` The user opened you from a post by ${postCtx.author}${postCtx.caption ? ' with this caption/title: "' + postCtx.caption.slice(0, 500) + '"' : ''}; the attached images come from that post.` : '') + (stats ? '\n\nCHAT STATISTICS (exact numbers computed on the device from the messages loaded in this chat; when asked about the chat, its activity, who talks more, times, media or habits, use these numbers, add smart insights, and never invent numbers):\n' + stats : '');
     try {
       // Fast path: Gemini with live Google Search (needs GEMINI_API_KEY on the server). Any failure falls back to the normal path below.
-      if (sendImgs.length === 0 && !chatQ && !screenShots && Date.now() > kixFastOffUntil) {
+      if (Date.now() > kixFastOffUntil) {
         try {
-          const fr = await kixTimeout(supabase.functions.invoke('kan-ai-gemini', { body: { query: (postCtx?.kind === 'text' ? `[المنشور المقصود: ${postCtx.caption.slice(0, 1200)}]\n` : '') + q, history: hist.slice(-12), note: note.trim().slice(0, 500), me: me.displayName } }), 22000);
+          const fr = await kixTimeout(supabase.functions.invoke('kan-ai-gemini', { body: { query: (postCtx?.kind === 'text' ? `[المنشور المقصود: ${postCtx.caption.slice(0, 1200)}]\n` : '') + q, history: hist.slice(-12), note: note.trim().slice(0, 500), me: me.displayName, other: other.displayName, mode, context: chatQ || nameOf || postCtx ? context : [], images: sendImgs.slice(0, 4), instructions: instr } }), 40000);
           const fd = fr.data as { response?: string; sources?: AISource[] } | null;
           if (!fr.error && fd?.response) {
             patch(sid, t => [...t, { role: 'ai', text: kixTidy(fd.response!), sources: Array.isArray(fd.sources) ? fd.sources.filter(x => /^https?:\/\//.test(x.url)).slice(0, 4) : undefined }]);
             return;
           }
-          kixFastOffUntil = Date.now() + 5 * 60_000;
-        } catch { kixFastOffUntil = Date.now() + 5 * 60_000; }
+          kixFastOffUntil = Date.now() + 30_000;
+        } catch { kixFastOffUntil = Date.now() + 30_000; }
       }
       const { data, error: fnError } = await kixTimeout(supabase.functions.invoke('kan-ai', {
         body: {
@@ -2379,7 +2379,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
           temperature: 0.1,
           vision: sendImgs.length > 0,
           fast: false,
-          instructions: KIX_PERSONA + KIX_RULES + KIX_SEARCH_FIRST + KIX_ACCURACY + ` The user's name is ${me.displayName}.` + (screenShots ? ' You are the personal super-assistant of the whole KIX app. The attached images are what is on the user\'s screen RIGHT NOW: the first is a screenshot of the app screen, and a following image (if any) is the full frame of the video playing on it. When the user says "ده" / "هنا" / "اللي قدامي" they mean what you see on that screen. Read every visible clue (captions, names, subtitles, logos, watermarks), search the web to identify what a video or image is (film, series, clip, place), and say "يبدو إنه من فيلم كذا" with your confidence. If the screenshot shows nothing useful, say so.' : '') + (postCtx ? ` The user opened you from a post by ${postCtx.author}${postCtx.caption ? ' with this caption/title: "' + postCtx.caption.slice(0, 500) + '"' : ''}; the attached images come from that post.` : '') + (stats ? '\n\nCHAT STATISTICS (exact numbers computed on the device from the messages loaded in this chat; when asked about the chat, its activity, who talks more, times, media or habits, use these numbers, add smart insights, and never invent numbers):\n' + stats : ''),
+          instructions: instr,
         },
       }), 75000);
       if (fnError) {
@@ -2396,7 +2396,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
         patch(sid, t => [...t, { role: 'ai', text: answer, sources }]);
       }
     } catch {
-      setError(aiErrorMessage(navigator.onLine ? 'timeout' : 'offline'));
+      setError(aiErrorMessage('timeout'));
     } finally {
       setLoading(false);
     }
@@ -2406,22 +2406,22 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   const iconBtn = 'w-9 h-9 flex items-center justify-center rounded-full text-gray-300 hover:bg-white/10 hover:text-white active:scale-90 transition shrink-0';
   const title = sessions.find(x => x.id === activeId)?.title || 'KIX';
   return createPortal(
-    <div dir="ltr" className={`fixed inset-x-0 top-0 bottom-0 z-[160] flex ${full ? '' : 'items-end sm:items-center justify-center sm:p-4'}`} style={{ top: 'var(--kix-vt, 0px)', bottom: 'auto', height: 'var(--kix-vh, 100dvh)' }}>
+    <div dir="ltr" className={`kix-force-dark fixed inset-x-0 top-0 bottom-0 z-[160] flex ${full ? '' : 'items-end sm:items-center justify-center sm:p-4'}`} style={{ top: 'var(--kix-vt, 0px)', bottom: 'auto', height: 'var(--kix-vh, 100dvh)' }}>
       <style>{`@keyframes kixflow{0%{background-position:0% 50%}100%{background-position:300% 50%}}@keyframes kixrise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}@keyframes kixspin{to{transform:rotate(360deg)}}`}</style>
       {!full && <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />}
-      <div className={`relative flex overflow-hidden bg-[#0e0e10] shadow-2xl ${full ? 'w-full h-full' : 'w-full sm:max-w-5xl h-[92%] sm:h-[88%] rounded-t-2xl sm:rounded-2xl border border-white/10'}`}>
+      <div className={`relative flex overflow-hidden bg-gray-950 shadow-2xl ${full ? 'w-full h-full' : 'w-full sm:max-w-5xl h-[92%] sm:h-[88%] rounded-t-2xl sm:rounded-2xl border border-white/10'}`} style={{ backgroundImage: 'radial-gradient(40rem 20rem at 50% -10%, rgba(124,58,237,.22), transparent 60%), radial-gradient(26rem 18rem at 100% 0%, rgba(6,182,212,.12), transparent 60%)' }}>
         {side && <div className="absolute inset-0 z-20 bg-black/50 md:hidden" onClick={() => setSide(false)} />}
         {/* Past conversations, on the left */}
-        <aside dir={DIR} className={`${side ? 'flex absolute inset-y-0 left-0 z-30 w-[82%] max-w-[300px] shadow-2xl' : 'hidden'} md:flex md:static md:z-auto md:w-[272px] shrink-0 flex-col bg-[#0a0a0b] border-r border-white/[0.06]`}>
+        <aside dir={DIR} className={`${side ? 'flex absolute inset-y-0 left-0 z-30 w-[82%] max-w-[300px] shadow-2xl' : 'hidden'} md:flex md:static md:z-auto md:w-[272px] shrink-0 flex-col bg-gray-950/80 border-r border-white/[0.06]`}>
           <div className="p-3 shrink-0 flex items-center gap-2">
-            <button onClick={newChat} className="flex-1 flex items-center gap-2 px-3 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/10 text-sm font-semibold text-white active:scale-[0.98] transition"><Plus size={16} /> محادثة جديدة</button>
+            <button onClick={newChat} className="kix-grad flex-1 flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold text-white active:scale-[0.98] transition"><Plus size={16} /> محادثة جديدة</button>
             <button onClick={() => setSide(false)} className={`${iconBtn} md:hidden`} aria-label="إغلاق"><X size={18} /></button>
           </div>
           <p className="px-4 pb-1 text-[11px] font-bold text-gray-500">محادثاتك مع KIX</p>
           <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3 space-y-0.5">
             {sessions.length === 0 && <p className="px-3 py-8 text-xs text-gray-500 text-center">مفيش محادثات لسه، ابدأ واحدة</p>}
             {sessions.map(x => (
-              <div key={x.id} className={`group flex items-center gap-1 rounded-xl transition-colors ${x.id === activeId ? 'bg-white/10' : 'hover:bg-white/[0.06]'}`}>
+              <div key={x.id} className={`group flex items-center gap-1 rounded-xl transition-colors ${x.id === activeId ? 'bg-violet-500/15 ring-1 ring-violet-400/25' : 'hover:bg-white/[0.06]'}`}>
                 <button onClick={() => { setActiveId(x.id); setError(''); setSide(false); }} className="flex-1 min-w-0 text-start px-3 py-2.5 text-[13px] text-gray-200 truncate" dir="auto">{x.title || 'محادثة جديدة'}</button>
                 <button onClick={() => void delSess(x.id)} className="shrink-0 p-2 text-gray-500 hover:text-red-400 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100" aria-label="مسح المحادثة"><Trash2 size={14} /></button>
               </div>
@@ -2451,19 +2451,19 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                 <div className="pt-6 pb-2">
                   <div className="mb-4" style={{ animation: 'kixrise .22s ease both' }}><KixMark size={44} /></div>
                   <h3 className="text-3xl sm:text-4xl font-extrabold leading-tight" style={{ animation: 'kixrise .22s .08s ease both' }}>
-                    <span className="text-white">أهلاً يا {me.displayName}</span>
+                    <span className="text-white">أهلاً يا <span className="kix-grad-text">{me.displayName}</span></span>
                   </h3>
                   <p className="text-2xl sm:text-3xl font-bold text-gray-500 mt-1" style={{ animation: 'kixrise .22s .16s ease both' }}>قولّي، في إيه؟</p>
                   <div className="grid grid-cols-1 gap-2.5 mt-7">
-                    {sugs.map((x, i) => <button key={x.label} onClick={() => void ask(x.q, x.mode)} disabled={(!!postCtx || !!screenShots) && (mediaBusy || imgs.length === 0)} dir="auto" className="text-start px-4 py-3 rounded-2xl bg-white/[0.05] hover:bg-white/10 ring-1 ring-white/10 text-sm text-gray-100 font-semibold disabled:opacity-40 active:scale-95 transition flex items-center gap-2.5" style={{ animation: `kixrise .22s ${0.2 + i * 0.07}s ease both` }}><Sparkles size={15} className="shrink-0 text-violet-300" /><span className="min-w-0">{x.label}</span></button>)}
+                    {sugs.map((x, i) => <button key={x.label} onClick={() => void ask(x.q, x.mode)} disabled={(!!postCtx || !!screenShots) && (mediaBusy || imgs.length === 0)} dir="auto" className="text-start px-4 py-3 rounded-2xl bg-gradient-to-r from-violet-600/15 to-cyan-500/10 hover:from-violet-600/25 hover:to-cyan-500/20 ring-1 ring-violet-400/25 text-sm text-gray-100 font-semibold disabled:opacity-40 active:scale-95 transition flex items-center gap-2.5" style={{ animation: `kixrise .22s ${0.2 + i * 0.07}s ease both` }}><Sparkles size={15} className="shrink-0 text-cyan-300" /><span className="min-w-0">{x.label}</span></button>)}
                   </div>
                   <div className={`flex flex-wrap gap-2 mt-3 ${postCtx || screenShots ? 'hidden' : ''}`}>
-                    {AI_QUICK.map(a => <button key={a.label} onClick={() => void ask(a.query, a.mode)} className="px-3 py-1.5 rounded-full bg-white/[0.05] ring-1 ring-white/10 text-[12.5px] text-gray-200 hover:bg-white/10 active:scale-95 transition">{a.label}</button>)}
+                    {AI_QUICK.map(a => <button key={a.label} onClick={() => void ask(a.query, a.mode)} className="px-3 py-1.5 rounded-full bg-violet-500/10 ring-1 ring-violet-400/25 text-[12.5px] text-violet-100 hover:bg-violet-500/20 active:scale-95 transition">{a.label}</button>)}
                   </div>
                 </div>
               )}
               {turns.map((t, i) => t.role === 'user' ? (
-                <div key={i} className="ms-auto max-w-[85%] w-fit rounded-3xl rounded-se-md px-4 py-2.5 bg-[#2a2a2d] text-white text-[15px] whitespace-pre-wrap" dir="auto">
+                <div key={i} className="kix-grad ms-auto max-w-[85%] w-fit rounded-3xl rounded-se-md px-4 py-2.5 text-white text-[15px] whitespace-pre-wrap" dir="auto">
                   {t.imgs ? <div className="text-xs opacity-70 mb-1">📷 {t.imgs} صورة</div> : null}{t.text}
                 </div>
               ) : (
@@ -2473,7 +2473,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                     <p className="text-gray-100 whitespace-pre-wrap leading-7 text-[15px] break-words" dir="auto">{t.text}</p>
                     {t.sources && t.sources.length > 0 && (
                       <div className="mt-2.5 flex flex-wrap gap-1.5">
-                        {t.sources.map(src => <a key={src.url} href={src.url} target="_blank" rel="noopener noreferrer" className="max-w-full truncate px-2.5 py-1 rounded-full bg-white/[0.06] ring-1 ring-white/10 hover:bg-white/10 text-[11px] text-gray-300">🌐 {src.title}</a>)}
+                        {t.sources.map(src => <a key={src.url} href={src.url} target="_blank" rel="noopener noreferrer" className="max-w-full truncate px-2.5 py-1 rounded-full bg-cyan-500/10 ring-1 ring-cyan-400/20 hover:bg-cyan-500/20 text-[11px] text-cyan-100">🌐 {src.title}</a>)}
                       </div>
                     )}
                     <div className="flex items-center gap-1 mt-2 -ms-2">
@@ -2507,7 +2507,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                   {chatImgs.map(m => <button key={m.id} onClick={() => void (m.media!.type === 'video' ? addVideo(m.media!.url) : addFromUrl(m.media!.url))} className="relative shrink-0 w-14 h-14 rounded-xl overflow-hidden ring-1 ring-white/15 active:scale-95">{m.media!.type === 'video' ? <video src={`${m.media!.url}#t=0.5`} preload="metadata" muted playsInline className="w-full h-full object-cover bg-black" /> : <img decoding="async" loading="lazy" src={m.media!.url} alt="" className="w-full h-full object-cover" />}{m.media!.type === 'video' && <Play size={14} fill="white" className="absolute inset-0 m-auto text-white drop-shadow" />}</button>)}
                 </div>
               )}
-              <div className="rounded-[28px] bg-[#1b1b1e] ring-1 ring-white/10 focus-within:ring-white/30 transition-shadow px-3 pt-2.5 pb-2 shadow-[0_6px_24px_rgba(0,0,0,0.35)]">
+              <div className="rounded-[28px] bg-gray-900 ring-1 ring-violet-400/25 focus-within:ring-cyan-400/50 transition-shadow px-3 pt-2.5 pb-2 shadow-[0_6px_24px_rgba(0,0,0,0.35)]">
                 <input ref={fileRef} type="file" accept="image/*,video/*" multiple className="hidden" onChange={e => { void addImages(e.target.files); e.target.value = ''; }} />
                 <textarea
                   ref={taRef}
@@ -2524,7 +2524,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                     <button onClick={() => fileRef.current?.click()} disabled={imgs.length >= 4} className="p-2 rounded-full text-gray-300 hover:bg-white/10 disabled:opacity-40" aria-label="إرفاق صورة"><ImageIcon size={18} /></button>
                     {chatImgs.length > 0 && <button onClick={() => setPickOpen(v => !v)} disabled={imgs.length >= 4} className={`p-2 rounded-full hover:bg-white/10 disabled:opacity-40 ${pickOpen ? 'text-white bg-white/10' : 'text-gray-300'}`} aria-label="صور من الشات" title="صور من الشات"><LayoutGrid size={18} /></button>}
                   </div>
-                  <button onClick={() => void ask(query)} disabled={loading || (!query.trim() && imgs.length === 0)} className="w-9 h-9 flex items-center justify-center rounded-full bg-white text-black disabled:opacity-30 active:scale-90 transition" aria-label="إرسال"><Send size={15} /></button>
+                  <button onClick={() => void ask(query)} disabled={loading || (!query.trim() && imgs.length === 0)} className="kix-grad w-9 h-9 flex items-center justify-center rounded-full text-white disabled:opacity-30 active:scale-90 transition" aria-label="إرسال"><Send size={15} /></button>
                 </div>
               </div>
             </div>
@@ -7317,6 +7317,9 @@ function startKbTracker() {
   window.visualViewport?.addEventListener('resize', update);
   window.visualViewport?.addEventListener('scroll', update);
   window.addEventListener('resize', update);
+  const typing = (el: Element | null) => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit|reset|file|color|image)$/i.test((el as HTMLInputElement).type)) || (el as HTMLElement).isContentEditable);
+  document.addEventListener('focusin', e => { if (typing(e.target as Element)) root.setAttribute('data-typing', '1'); });
+  document.addEventListener('focusout', () => { window.setTimeout(() => { if (!typing(document.activeElement)) root.removeAttribute('data-typing'); }, 80); });
   apply();
 }
 startKbTracker();
@@ -8723,7 +8726,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main onTouchStart={swipeStart} onTouchEnd={swipeEnd} className={`kan-enter pt-16 pb-20 w-full min-h-[100dvh] ${!viewedUserId && activeTab === 'feed' ? '' : 'md:px-4 lg:px-8'}`}>
+      <main onTouchStart={swipeStart} onTouchEnd={swipeEnd} className="kan-enter pt-16 pb-20 w-full min-h-[100dvh]">
         <InstallBanner />
         <>
           {viewedUserId && (
