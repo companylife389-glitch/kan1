@@ -1,0 +1,14 @@
+/* KIX gradient colours: change them here and the whole app follows. */
+:root {
+  --kix-g1: #7c3aed;
+  --kix-g2: #06b6d4;
+  --kix-grad-angle: 90deg;
+}
+.kix-grad { background-image: linear-gradient(var(--kix-grad-angle), var(--kix-g1), var(--kix-g2)); }
+.kix-grad-text { background-image: linear-gradient(var(--kix-grad-angle), var(--kix-g1), var(--kix-g2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* No pinch-zoom on the page itself (pictures zoom in the image viewer). */
+html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
+
+/* Fast + smooth: every transition is short and uses one easing curve (keyboard, emoji, sheets, buttons). */
+*, *::before, *::after { transition-duration: .15s !important; transition-timing-function: cubic-bezier(.2, .8, .2, 1) !important; }
