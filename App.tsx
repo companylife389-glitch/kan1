@@ -230,6 +230,7 @@ interface User {
   following: string[];
   isPrivate?: boolean;
   whoCanMessage?: 'everyone' | 'followers' | 'nobody';
+  cover?: string; // profile cover picture (URL)
 }
 
 interface Comment {
@@ -526,13 +527,15 @@ function fastSend(peerId: string, payload: Record<string, unknown>) {
 
 async function fetchProfiles(): Promise<ProfRow[]> {
   const base = 'id, username, display_name, avatar, bio, location, website, created_at';
+  const r0 = await supabase.from('profiles').select(`${base}, is_private, who_can_message, cover`);
+  if (!r0.error) return (r0.data ?? []) as unknown as ProfRow[];
   const r = await supabase.from('profiles').select(`${base}, is_private, who_can_message`);
   if (!r.error) return (r.data ?? []) as unknown as ProfRow[];
   const r2 = await supabase.from('profiles').select(base); // privacy SQL not installed yet: the app still works
   if (r2.error) throw r2.error;
   return (r2.data ?? []) as unknown as ProfRow[];
 }
-type ProfRow = { id: string; username: string; display_name: string; avatar: string | null; bio: string | null; location: string | null; website: string | null; created_at: string; is_private?: boolean | null; who_can_message?: string | null };
+type ProfRow = { id: string; username: string; display_name: string; avatar: string | null; bio: string | null; location: string | null; website: string | null; created_at: string; is_private?: boolean | null; who_can_message?: string | null; cover?: string | null };
 
 async function loadUsers(): Promise<User[]> {
   const [profileRows, follows] = await Promise.all([
@@ -558,6 +561,7 @@ async function loadUsers(): Promise<User[]> {
     followers: followers.get(p.id) ?? [],
     following: following.get(p.id) ?? [],
     isPrivate: !!p.is_private,
+    cover: p.cover ?? undefined,
     whoCanMessage: (p.who_can_message === 'followers' || p.who_can_message === 'nobody' ? p.who_can_message : 'everyone') as 'everyone' | 'followers' | 'nobody',
   }));
   kanPrivateIds.clear();
@@ -2028,6 +2032,53 @@ const AI_QUICK: { label: string; query: string; mode: AIMode }[] = [
   { label: '🔍 المطلوب مني؟', query: 'حلل المحادثة وقل لي ما المطلوب مني', mode: 'analyze' },
 ];
 interface AISource { title: string; url: string }
+type AISug = { label: string; q: string; mode?: AIMode };
+const AI_SUGS: Record<'chat' | 'group' | 'post' | 'screen', AISug[]> = {
+  chat: [
+    { label: 'إحصائيات الشات', q: 'اديني إحصائيات الشات ده بالأرقام وحلّلها: مين بيتكلم أكتر، أنشط أوقات، الميديا، أكتر الكلمات، وأي حاجة لافتة', mode: 'analyze' },
+    { label: 'مين بيتكلم أكتر، أنا ولا هو؟', q: 'مين بيتكلم أكتر في المحادثة دي أنا ولا هو؟ بالأرقام', mode: 'analyze' },
+    { label: 'إيه أكتر موضوع بنتكلم فيه؟', q: 'إيه أكتر المواضيع اللي بنتكلم فيها في المحادثة دي؟' },
+    { label: 'اقترح رد مضحك وخفيف', q: 'اقترح رد مضحك وخفيف على آخر رسالة', mode: 'reply' },
+    { label: 'اقترح رد رسمي ومحترم', q: 'اقترح رد رسمي ومحترم على آخر رسالة', mode: 'reply' },
+    { label: 'فيه حاجة لسه مردتش عليها؟', q: 'في حاجة سألني عليها ولسه مردتش عليها؟', mode: 'analyze' },
+    { label: 'نبرة الكلام عاملة إزاي؟', q: 'نبرة الكلام في المحادثة دي عاملة إزاي؟ هادية ولا متوترة ولا مبسوطة؟' },
+    { label: 'إيه آخر حاجة اتفقنا عليها؟', q: 'إيه آخر حاجة اتفقنا عليها في المحادثة دي؟' },
+    { label: 'ترجملي آخر رسالة', q: 'ترجملي آخر رسالة للإنجليزي' },
+  ],
+  group: [
+    { label: 'لخّص اللي اتقال في الجروب', q: 'لخّص المحادثة باختصار', mode: 'summary' },
+    { label: 'مين أنشط واحد في الجروب؟', q: 'مين أنشط أعضاء الجروب؟ بالأرقام', mode: 'analyze' },
+    { label: 'إحصائيات الجروب', q: 'اديني إحصائيات الجروب ده بالأرقام وحلّلها: أنشط الأعضاء، أنشط أوقات، الميديا، وأي حاجة لافتة', mode: 'analyze' },
+    { label: 'إيه القرارات أو المواعيد؟', q: 'إيه القرارات أو المواعيد اللي اتفق عليها الجروب؟' },
+    { label: 'حد سأل سؤال ماتردش عليه؟', q: 'في حد سأل سؤال في الجروب ولسه ماتردش عليه؟', mode: 'analyze' },
+    { label: 'الجروب بيتكلم في إيه؟', q: 'الجروب ده بيتكلم في إيه عامةً؟ وإيه أكتر المواضيع؟' },
+    { label: 'اقترح رد مناسب للجروب', q: 'اقترح رد مناسب على آخر رسالة في الجروب', mode: 'reply' },
+  ],
+  post: [
+    { label: 'ده من فيلم أو مسلسل إيه؟', q: 'ده من فيلم أو مسلسل إيه؟' },
+    { label: 'لخّصلي اللي بيحصل هنا', q: 'لخّصلي اللي بيحصل هنا' },
+    { label: 'الكلام ده حقيقي ولا مفبرك؟', q: 'الكلام ده حقيقي ولا مفبرك؟' },
+    { label: 'فين المكان ده؟', q: 'فين المكان ده؟' },
+    { label: 'اشرحلي المنشور ببساطة', q: 'اشرحلي المنشور ده ببساطة' },
+    { label: 'اقترح تعليق مناسب', q: 'اقترح عليا تعليق مناسب على المنشور ده' },
+    { label: 'فيه معلومة غلط هنا؟', q: 'في معلومة غلط أو مضللة في المنشور ده؟' },
+    { label: 'اتصور إمتى تقريباً؟', q: 'ده اتصور إمتى تقريباً وفين؟' },
+  ],
+  screen: [
+    { label: 'إيه اللي قدامي ده؟', q: 'إيه اللي قدامي ده؟' },
+    { label: 'ده من فيلم أو مسلسل إيه؟', q: 'ده من فيلم أو مسلسل إيه؟' },
+    { label: 'المطلوب مني إيه هنا؟', q: 'المطلوب مني إيه هنا؟' },
+    { label: 'فين المكان ده؟', q: 'فين المكان ده؟' },
+    { label: 'لخّصلي اللي في الشاشة', q: 'لخّصلي اللي في الشاشة' },
+    { label: 'ترجملي الكلام اللي في الشاشة', q: 'ترجملي الكلام اللي ظاهر في الشاشة' },
+    { label: 'اقترح رد على الرسالة دي', q: 'اقترح رد مناسب على الرسالة اللي في الشاشة' },
+  ],
+};
+function pickSuggestions(kind: keyof typeof AI_SUGS, n: number): AISug[] {
+  const a = [...AI_SUGS[kind]];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a.slice(0, n);
+}
 
 function aiErrorMessage(code: string): string {
   switch (code) {
@@ -2194,16 +2245,10 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
-  // Follow the on-screen keyboard so the input stays right above it.
-  const [vv, setVv] = useState<{ h: number; top: number } | null>(null);
-  useEffect(() => {
-    const v = window.visualViewport;
-    if (!v) return;
-    const f = () => setVv({ h: v.height, top: v.offsetTop });
-    f();
-    v.addEventListener('resize', f); v.addEventListener('scroll', f);
-    return () => { v.removeEventListener('resize', f); v.removeEventListener('scroll', f); };
-  }, []);
+  // Suggested questions: a fresh random set every time, picked by the section the AI was opened from.
+  const [sugSeed, setSugSeed] = useState(() => Math.random());
+  const sugKind: 'chat' | 'group' | 'post' | 'screen' = screenShots ? 'screen' : postCtx ? 'post' : nameOf ? 'group' : 'chat';
+  const sugs = useMemo(() => pickSuggestions(sugKind, 4), [sugKind, sugSeed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { try { localStorage.setItem(sessKey, JSON.stringify(sessions.slice(0, 40).map(x => ({ ...x, turns: x.turns.slice(-100) })))); } catch { /* ignore */ } }, [sessions, sessKey]);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [turns.length, loading, activeId]);
@@ -2220,7 +2265,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
     const cur = ss[i]; const t = fn(cur.turns);
     return [{ ...cur, turns: t, ts: Date.now(), title: cur.title || titleOf(t) }, ...ss.filter((_, k) => k !== i)];
   });
-  const newChat = () => { setActiveId(''); setError(''); setQuery(''); setImgs([]); setSide(false); window.setTimeout(() => taRef.current?.focus(), 30); };
+  const newChat = () => { setSugSeed(Math.random()); setActiveId(''); setError(''); setQuery(''); setImgs([]); setSide(false); window.setTimeout(() => taRef.current?.focus(), 30); };
   const delSess = async (id: string) => {
     if (!(await kanConfirm('مسح المحادثة دي؟'))) return;
     setSessions(ss => ss.filter(x => x.id !== id));
@@ -2361,7 +2406,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   const iconBtn = 'w-9 h-9 flex items-center justify-center rounded-full text-gray-300 hover:bg-white/10 hover:text-white active:scale-90 transition shrink-0';
   const title = sessions.find(x => x.id === activeId)?.title || 'KIX';
   return createPortal(
-    <div dir="ltr" className={`fixed inset-x-0 top-0 bottom-0 z-[160] flex ${full ? '' : 'items-end sm:items-center justify-center sm:p-4'}`} style={vv ? { top: vv.top, bottom: 'auto', height: vv.h } : undefined}>
+    <div dir="ltr" className={`fixed inset-x-0 top-0 bottom-0 z-[160] flex ${full ? '' : 'items-end sm:items-center justify-center sm:p-4'}`} style={{ top: 'var(--kix-vt, 0px)', bottom: 'auto', height: 'var(--kix-vh, 100dvh)' }}>
       <style>{`@keyframes kixflow{0%{background-position:0% 50%}100%{background-position:300% 50%}}@keyframes kixrise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}@keyframes kixspin{to{transform:rotate(360deg)}}`}</style>
       {!full && <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />}
       <div className={`relative flex overflow-hidden bg-[#0e0e10] shadow-2xl ${full ? 'w-full h-full' : 'w-full sm:max-w-5xl h-[92%] sm:h-[88%] rounded-t-2xl sm:rounded-2xl border border-white/10'}`}>
@@ -2409,14 +2454,8 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
                     <span className="text-white">أهلاً يا {me.displayName}</span>
                   </h3>
                   <p className="text-2xl sm:text-3xl font-bold text-gray-500 mt-1" style={{ animation: 'kixrise .22s .16s ease both' }}>قولّي، في إيه؟</p>
-                  {(postCtx || screenShots) && <div className="grid grid-cols-1 gap-2.5 mt-7">{(screenShots ? ['إيه اللي قدامي ده؟', 'ده من فيلم أو مسلسل إيه؟', 'المطلوب مني إيه هنا؟', 'فين المكان ده؟'] : ['ده من فيلم أو مسلسل إيه؟', 'لخّصلي اللي بيحصل هنا', 'الكلام ده حقيقي ولا مفبرك؟', 'فين المكان ده؟']).map((x, i) => <button key={x} onClick={() => void ask(x)} disabled={mediaBusy || imgs.length === 0} className="text-start px-4 py-3 rounded-2xl bg-white/[0.05] hover:bg-white/10 ring-1 ring-white/10 text-sm text-gray-100 font-semibold disabled:opacity-40 active:scale-95 transition" style={{ animation: `kixrise .22s ${0.2 + i * 0.07}s ease both` }}>{x}</button>)}</div>}
-                  <div className={`grid grid-cols-2 gap-2.5 mt-7 ${postCtx || screenShots ? 'hidden' : ''}`}>
-                    {([[Search, 'أخبار النهاردة'], [BarChart3, 'إحصائيات الشات'], [ImageIcon, 'حلّل لي صورة'], [MessageCircle, 'لخّص الشات']] as const).map(([Ic, x], i) => (
-                      <button key={x} onClick={() => (i === 2 ? fileRef.current?.click() : void ask(i === 1 ? 'اديني إحصائيات الشات ده بالأرقام وحلّلها: مين بيتكلم أكتر، أنشط أوقات، الميديا، أكتر الكلمات، وأي حاجة لافتة' : i === 3 ? 'لخّص المحادثة باختصار' : 'أخبار النهاردة', i === 1 ? 'analyze' : i === 3 ? 'summary' : undefined))} className="text-start p-3.5 min-h-[84px] rounded-2xl bg-white/[0.05] hover:bg-white/10 ring-1 ring-white/10 flex flex-col justify-between active:scale-95 transition" style={{ animation: `kixrise .22s ${0.24 + i * 0.07}s ease both` }}>
-                        <span className="text-sm text-gray-100 font-semibold" dir="auto">{x}</span>
-                        <Ic size={19} color="#fff" className="self-end opacity-90" />
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-1 gap-2.5 mt-7">
+                    {sugs.map((x, i) => <button key={x.label} onClick={() => void ask(x.q, x.mode)} disabled={(!!postCtx || !!screenShots) && (mediaBusy || imgs.length === 0)} dir="auto" className="text-start px-4 py-3 rounded-2xl bg-white/[0.05] hover:bg-white/10 ring-1 ring-white/10 text-sm text-gray-100 font-semibold disabled:opacity-40 active:scale-95 transition flex items-center gap-2.5" style={{ animation: `kixrise .22s ${0.2 + i * 0.07}s ease both` }}><Sparkles size={15} className="shrink-0 text-violet-300" /><span className="min-w-0">{x.label}</span></button>)}
                   </div>
                   <div className={`flex flex-wrap gap-2 mt-3 ${postCtx || screenShots ? 'hidden' : ''}`}>
                     {AI_QUICK.map(a => <button key={a.label} onClick={() => void ask(a.query, a.mode)} className="px-3 py-1.5 rounded-full bg-white/[0.05] ring-1 ring-white/10 text-[12.5px] text-gray-200 hover:bg-white/10 active:scale-95 transition">{a.label}</button>)}
@@ -3578,7 +3617,6 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   reload: () => Promise<void>;
   onBack: () => void;
 }) {
-  const vp = useVisualViewport();
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -3823,7 +3861,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   const seenBy = (m: GroupMessage) => m.readBy.filter(id => id !== m.senderId && memberIds.includes(id));
 
   return (
-    <div className="fixed left-0 right-0 z-[70] flex justify-center bg-gray-950" style={{ top: vp.top, height: vp.height }}>
+    <div className="fixed left-0 right-0 z-[70] flex justify-center bg-gray-950" style={KB_BOX}>
       <div className="flex flex-col h-full w-full min-w-0 bg-gray-950">
         <div className="flex items-center gap-3 px-3 py-3 bg-gray-900 border-b border-gray-800 relative z-10">
           <button onClick={onBack} className="p-2 hover:bg-gray-800 rounded-full transition-colors" aria-label="رجوع"><ChevronRight size={20} /></button>
@@ -7251,34 +7289,37 @@ function captureVideoFrame(file: File): Promise<Blob | null> {
   });
 }
 
-// The visible area of the screen (shrinks when the on-screen keyboard is open).
-function useVisualViewport() {
-  const read = () => ({ height: Math.round(window.visualViewport?.height ?? window.innerHeight), top: Math.round(window.visualViewport?.offsetTop ?? 0) });
-  const [vp, setVp] = useState(read);
-  useEffect(() => {
-    let raf = 0;
-    // One state update per frame at most, and none when nothing really moved: the keyboard animation stays at the screen's refresh rate.
-    const update = () => {
-      if (raf) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = 0;
-        const n = read();
-        setVp(p => (p.height === n.height && p.top === n.top ? p : n));
-      });
-    };
-    const vv = window.visualViewport;
-    vv?.addEventListener('resize', update);
-    vv?.addEventListener('scroll', update);
-    window.addEventListener('resize', update);
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      vv?.removeEventListener('resize', update);
-      vv?.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-    };
-  }, []);
-  return vp;
+// Keyboard / visible-area tracker: ONE listener for the whole app. It writes CSS variables (no React re-render per frame),
+// so opening the keyboard in chat, comments and KIX AI stays smooth. Fixed screens use style={KB_BOX}.
+const KB_BOX = { top: 'var(--kix-vt, 0px)', height: 'var(--kix-vh, 100dvh)' } as const;
+let kbTrackerOn = false;
+function startKbTracker() {
+  if (kbTrackerOn || typeof window === 'undefined') return;
+  kbTrackerOn = true;
+  const root = document.documentElement;
+  let raf = 0, lastH = -1, lastT = -1, lastKb = false, savedY = 0;
+  const apply = () => {
+    raf = 0;
+    const v = window.visualViewport;
+    const h = Math.round(v?.height ?? window.innerHeight), t = Math.round(v?.offsetTop ?? 0);
+    const kb = window.innerHeight - h > 120;
+    if (h === lastH && t === lastT && kb === lastKb) return;
+    if (kb && !lastKb) savedY = window.scrollY;
+    lastH = h; lastT = t;
+    root.style.setProperty('--kix-vh', h + 'px');
+    root.style.setProperty('--kix-vt', t + 'px');
+    if (kb !== lastKb) { lastKb = kb; if (kb) root.setAttribute('data-kb', '1'); else root.removeAttribute('data-kb'); }
+    // A field inside a fixed screen must never drag the page behind it (the old "jumps to a post in the background").
+    if (kb && Math.abs(window.scrollY - savedY) > 2 && (document.activeElement as HTMLElement | null)?.closest?.('.fixed')) window.scrollTo(0, savedY);
+    window.dispatchEvent(new Event('kix-vv'));
+  };
+  const update = () => { if (!raf) raf = window.requestAnimationFrame(apply); };
+  window.visualViewport?.addEventListener('resize', update);
+  window.visualViewport?.addEventListener('scroll', update);
+  window.addEventListener('resize', update);
+  apply();
 }
+startKbTracker();
 
 // Any video file counts as a video (mp4, mov, mkv, avi, 3gp ...); a device that cannot play it gets a download button.
 function detectMediaKind(file: File): 'image' | 'video' | 'file' {
@@ -8682,7 +8723,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main onTouchStart={swipeStart} onTouchEnd={swipeEnd} className="kan-enter pt-16 pb-20 w-full min-h-[100dvh] md:px-4 lg:px-8">
+      <main onTouchStart={swipeStart} onTouchEnd={swipeEnd} className={`kan-enter pt-16 pb-20 w-full min-h-[100dvh] ${!viewedUserId && activeTab === 'feed' ? '' : 'md:px-4 lg:px-8'}`}>
         <InstallBanner />
         <>
           {viewedUserId && (
@@ -8796,7 +8837,7 @@ export default function App() {
       </div>
 
       {/* Bottom Nav */}
-      <nav style={{ position: 'fixed', bottom: 0, left: 0, right: 0 }} className="z-50 bg-gray-950/95 backdrop-blur-xl border-t border-white/10 shadow-[0_-8px_24px_rgba(0,0,0,0.35)]">
+      <nav style={{ position: 'fixed', bottom: 0, left: 0, right: 0 }} className="kix-bottom-nav z-50 bg-gray-950/95 backdrop-blur-xl border-t border-white/10 shadow-[0_-8px_24px_rgba(0,0,0,0.35)]">
         <div className="w-full grid grid-cols-[1fr_auto_1fr] items-end gap-1 px-[max(0.5rem,env(safe-area-inset-left))] md:px-6 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
           {(() => {
             const tabs = {
@@ -9408,7 +9449,7 @@ function Feed({ posts, setPosts, users, currentUser, onOpenProfile, frontier, ha
   void onRefresh; // no pull-to-refresh: refreshing happens only from the Home icon
 
   return (
-    <div className="px-4 py-4 space-y-4 max-lg:px-0 max-lg:py-0 max-lg:space-y-0">
+    <div className="w-full">
       <StoriesBar users={users} currentUser={currentUser} />
       <div className="seg flex gap-1 bg-gray-900/70 rounded-2xl p-1 border border-white/5">
         {([{ key: 'all', label: t('الكل'), Icon: LayoutGrid }, { key: 'following', label: t('المتابَعون'), Icon: Users }, { key: 'files', label: t('الملفات'), Icon: FileText }] as const).map(t => (
@@ -9874,7 +9915,7 @@ function PostCard({ post, setPosts, users, currentUser, onOpenProfile, focusComm
   };
 
   return (
-    <motion.div initial={false} className="post-card bg-gray-900 border border-gray-800 rounded-2xl max-lg:bg-transparent max-lg:border-x-0 max-lg:border-t-0 max-lg:rounded-none overflow-hidden [contain:layout_paint]">
+    <motion.div initial={false} className="post-card bg-transparent border-x-0 border-t-0 border-b border-gray-800 rounded-none overflow-hidden [contain:layout_paint]">
       <div className="p-4 flex items-center gap-3">
         <button onClick={() => onOpenProfile(author.id)} className="flex items-center gap-3 flex-1 min-w-0 text-right">
           <Avatar userId={author.id} src={author.avatar} name={author.displayName} size="md" />
@@ -10664,8 +10705,8 @@ function ReelComments({ post, users, currentUser, setPosts, onOpenProfile, onClo
   }
 
   return createPortal(
-    <div dir={DIR} className="fixed inset-0 z-[135] bg-black/60 flex items-end justify-center" onClick={onClose}>
-      <div className="kan-theme-text w-full max-w-md bg-gray-900 border-t border-white/10 rounded-t-2xl h-[70vh] flex flex-col" onClick={e => e.stopPropagation()}>
+    <div dir={DIR} className="fixed inset-x-0 z-[135] bg-black/60 flex items-end justify-center" style={KB_BOX} onClick={onClose}>
+      <div className="kan-theme-text w-full max-w-md bg-gray-900 border-t border-white/10 rounded-t-2xl flex flex-col" style={{ height: 'min(70vh, 100%)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between p-4 border-b border-gray-800">
           <h3 className="font-bold text-white">التعليقات <span className="text-gray-500 text-sm font-normal">({rows.length})</span></h3>
           <button onClick={onClose} className="p-1 text-gray-400 hover:text-white" aria-label="إغلاق"><X size={20} /></button>
@@ -11162,9 +11203,9 @@ function YtComments({ post, users, currentUser, setPosts, onOpenProfile }: { pos
 function CommentsSheet({ total, onClose, children }: { total: number; onClose: () => void; children: React.ReactNode }) {
   useBackLayer(true, onClose);
   return createPortal(
-    <div dir={DIR} className="fixed inset-0 z-[150] flex items-end justify-center" onClick={onClose}>
+    <div dir={DIR} className="fixed inset-x-0 z-[150] flex items-end justify-center" style={KB_BOX} onClick={onClose}>
       <div className="absolute inset-0 bg-black/60" />
-      <motion.div initial={{ y: '100%' }} animate={{ y: 0 }} transition={{ type: 'tween', duration: 0.25 }} onClick={e => e.stopPropagation()} className="kan-theme-text relative w-full max-w-2xl h-[78svh] bg-gray-950 rounded-t-3xl border-t border-white/10 flex flex-col">
+      <motion.div initial={{ y: '100%' }} animate={{ y: 0 }} transition={{ type: 'tween', duration: 0.25 }} style={{ height: 'min(78svh, 100%)' }} onClick={e => e.stopPropagation()} className="kan-theme-text relative w-full max-w-2xl bg-gray-950 rounded-t-3xl border-t border-white/10 flex flex-col">
         <div className="flex items-center justify-between px-4 py-3.5 border-b border-white/10 shrink-0">
           <h3 className="text-white font-bold text-base">التعليقات <span className="text-gray-400 font-normal text-sm">{total}</span></h3>
           <button onClick={onClose} className="p-1.5 rounded-full hover:bg-white/10 text-white" aria-label="إغلاق"><X size={20} /></button>
@@ -14944,6 +14985,26 @@ function UserProfile({ userId, currentUser, users, posts, setUsers, setPosts, on
   }, [userId]);
   const user = users.find(u => u.id === userId);
   const toggleFollow = makeToggleFollow(currentUser, setUsers);
+  const coverInput = useRef<HTMLInputElement>(null);
+  const [coverBusy, setCoverBusy] = useState(false);
+  const changeCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (!f || coverBusy) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) { window.alert('الغلاف يجب أن يكون صورة JPG أو PNG أو WebP'); return; }
+    if (f.size > 8 * 1024 * 1024) { window.alert('حجم الصورة يجب أن لا يتجاوز 8 ميجابايت'); return; }
+    setCoverBusy(true);
+    try {
+      const dataUrl = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(f); });
+      const blob = await (await fetch(await shrinkImage(dataUrl, 1400))).blob();
+      const path = `${currentUser.id}/${crypto.randomUUID()}-profile-cover.jpg`;
+      const up = await supabase.storage.from(POST_MEDIA_BUCKET).upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+      if (up.error) throw up.error;
+      const url = kanPublicUrl(POST_MEDIA_BUCKET, path);
+      const { error } = await supabase.from('profiles').update({ cover: url }).eq('id', currentUser.id);
+      if (error) throw error;
+      setUsers(prev => prev.map(u => (u.id === currentUser.id ? { ...u, cover: url } : u)));
+    } catch (err) { console.error(err); window.alert('تعذّر تغيير الغلاف، جرّب تاني'); } finally { setCoverBusy(false); }
+  };
 
   const backButton = (
     <button onClick={onBack} className="flex items-center gap-1 text-gray-400 hover:text-white mb-3 text-sm">
@@ -14965,11 +15026,21 @@ function UserProfile({ userId, currentUser, users, posts, setUsers, setPosts, on
   const followsYou = user.following.includes(currentUser.id);
 
   return (
-    <div className="px-4 py-4">
-      {backButton}
-      <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6 mb-4">
-        <div className="flex items-start gap-4">
-          <ProfileStoryAvatar user={user} currentUser={currentUser} users={users} />
+    <div className="pb-4">
+      <div className="relative h-40 sm:h-56 w-full overflow-hidden bg-gradient-to-br from-violet-700/60 via-fuchsia-600/30 to-cyan-500/50">
+        {user.cover && <img decoding="async" src={user.cover} alt="" className="absolute inset-0 w-full h-full object-cover" />}
+        <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-gray-950 to-transparent pointer-events-none" />
+        <button onClick={onBack} className="absolute top-3 start-3 flex items-center gap-1 px-3 py-1.5 rounded-full bg-black/40 text-white text-sm backdrop-blur-sm active:scale-95"><ChevronRight size={16} /> {t('رجوع')}</button>
+        {user.id === currentUser.id && (
+          <>
+            <input ref={coverInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={e => void changeCover(e)} className="hidden" />
+            <button onClick={() => coverInput.current?.click()} disabled={coverBusy} className="absolute bottom-3 end-3 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/50 text-white text-xs backdrop-blur-sm active:scale-95 disabled:opacity-60"><Camera size={14} /> {coverBusy ? '...' : t('صورة الغلاف')}</button>
+          </>
+        )}
+      </div>
+      <div className="px-4 relative mb-4">
+        <div className="flex flex-col gap-3">
+          <div className="-mt-12 w-fit rounded-full ring-4 ring-gray-950"><ProfileStoryAvatar user={user} currentUser={currentUser} users={users} /></div>
           <div className="flex-1 min-w-0">
             <h2 className="text-xl font-bold text-white">{user.displayName}</h2>
             <p className="text-gray-500 text-sm">
@@ -14991,7 +15062,7 @@ function UserProfile({ userId, currentUser, users, posts, setUsers, setPosts, on
             <MessageSquare size={16} /> راسل
           </button>
         </div>
-        <div className="flex items-center gap-6 mt-4 pt-4 border-t border-gray-800">
+        <div className="flex items-center gap-6 mt-4">
           <div className="text-center"><div className="text-lg font-bold text-white">{userPosts.length}</div><div className="text-xs text-gray-500">منشور</div></div>
           <button onClick={() => setListModal({ title: 'المتابِعون', ids: user.followers })} className="text-center hover:opacity-80"><div className="text-lg font-bold text-white">{user.followers.length}</div><div className="text-xs text-gray-500">متابِع</div></button>
           <button onClick={() => setListModal({ title: 'يتابع', ids: user.following })} className="text-center hover:opacity-80"><div className="text-lg font-bold text-white">{user.following.length}</div><div className="text-xs text-gray-500">متابَع</div></button>
@@ -15001,7 +15072,7 @@ function UserProfile({ userId, currentUser, users, posts, setUsers, setPosts, on
           </div>
         </div>
       </div>
-      <div className="space-y-4">
+      <div className="border-t border-white/10">
         {userPosts.length === 0 ? (
           <div className="text-center py-8"><p className="text-gray-500">لا توجد منشورات</p></div>
         ) : userPosts.map(post => (
@@ -18496,7 +18567,6 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     return `bg-gradient-to-b ${bg.value}`;
   };
 
-  const vp = useVisualViewport();
   const [viewer, setViewer] = useState<{ src: string; name?: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   // A message turns "read" only after it has really been on screen (and the app is visible).
@@ -18512,10 +18582,13 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     },
   );
   const { atBottom, stickUntil, fab, scrollToBottom, keepAtBottom, onScroll, onUserScroll, jumpDown } = useChatStick(scrollRef, messages, currentUser.id, convId, messages.length > limit ? () => setLimit(l => l + 40) : undefined);
-  useEffect(() => {
-    if (atBottom.current) keepAtBottom();
+  const keepRef = useRef(keepAtBottom); keepRef.current = keepAtBottom;
+  useEffect(() => { // keyboard opened / closed: stay on the last message
+    const f = () => { if (atBottom.current) keepRef.current(); };
+    window.addEventListener('kix-vv', f);
+    return () => window.removeEventListener('kix-vv', f);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vp.height]);
+  }, []);
   useEffect(() => {
     if (peerTyping && atBottom.current) scrollToBottom();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -18819,7 +18892,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
 
 
   return (
-    <div className="fixed left-0 right-0 z-[70] flex justify-center bg-gray-950" style={{ top: vp.top, height: vp.height }}>
+    <div className="fixed left-0 right-0 z-[70] flex justify-center bg-gray-950" style={KB_BOX}>
     <div className={`flex flex-col h-full w-full min-w-0 ${getBgClass()}`} style={!bg || bg.type !== 'gradient' ? getBgStyle() : {}}>
       {editing && (
         <EditTextModal
