@@ -12,7 +12,7 @@ import {
   Gamepad2, Palette, Play, Pause, Download, FileText, Smile, Film, Plus, Volume2, VolumeX, RefreshCw, PlayCircle, Sparkles, Copy, CheckCheck, Maximize, Minimize, Menu, ChevronsLeft, ChevronsRight, Bell, BellOff, LayoutGrid, Pencil, Music, Flag, MoreHorizontal, Bookmark as BookmarkIcon, ChevronDown, Repeat, PictureInPicture2, BarChart3, HelpCircle, Clock, AtSign, Type as TypeIcon, Wand2,
   AlertTriangle, Info, AlarmClock, Library, ThumbsUp, Pin,
   Phone as CallIcon, PhoneOff as HangUpIcon, MicOff,
-  VideoOff, Lock as LockIcon, SwitchCamera, ScreenShare, Minimize2, Maximize2,
+  VideoOff, Lock as LockIcon, SwitchCamera, ScreenShare, Minimize2, Maximize2, SkipBack, SkipForward,
 } from 'lucide-react';
 import './kix-gradients.css';
 import { supabase, isConfigured } from './supabase';
@@ -1078,13 +1078,15 @@ function fmtClock(t: number): string {
 const PLAYER_SPEEDS = [1, 1.25, 1.5, 1.75, 2, 0.5, 0.75];
 
 // KIX video player: big play button, double-tap to skip 10s, scrub bar with buffering, speed, volume, fullscreen.
-function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, viewAutoplay = false }: {
+function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, viewAutoplay = false, onPrev, onNext }: {
   src: string;
   poster?: string;
   className?: string;
   autoPlay?: boolean;
   viewAutoplay?: boolean; // Home feed: play while mostly on screen when the Autoplay setting is on
   onEnded?: () => void;
+  onPrev?: () => void; // previous / next video buttons (shown only when given)
+  onNext?: () => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -1118,7 +1120,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const heldRef = useRef(false);
 
   useEffect(() => {
-    if (!viewAutoplay || !kanFlag(KAN_AUTOPLAY_KEY)) return;
+    if (!viewAutoplay || !kanAutoplayOn()) return;
     const el = wrapRef.current; const v = videoRef.current;
     if (!el || !v || typeof IntersectionObserver === 'undefined') return;
     const io = new IntersectionObserver(es => {
@@ -1154,7 +1156,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    const onFs = () => setFs(document.fullscreenElement === wrapRef.current);
+    const onFs = () => { const on = document.fullscreenElement === wrapRef.current; setFs(on); if (on) { window.clearTimeout(hideTimer.current); setShowUi(false); } }; // entering full screen: controls stay hidden until a tap
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
@@ -1232,7 +1234,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     }
     lastTap.current = now;
     window.clearTimeout(tapTimer.current);
-    tapTimer.current = window.setTimeout(() => { setSpeedMenu(false); toggle(); poke(); }, 280);
+    tapTimer.current = window.setTimeout(() => { setSpeedMenu(false); if (showUi && playing) { window.clearTimeout(hideTimer.current); setShowUi(false); } else poke(); }, 280);
   };
   const seekFromPointer = (clientX: number) => {
     const bar = barRef.current;
@@ -1289,7 +1291,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     <div
       ref={wrapRef}
       dir="ltr"
-      className={`relative bg-black overflow-hidden select-none ${fs ? '' : 'rounded-xl'} ${className}`}
+      className={`kan-always-white relative bg-black overflow-hidden select-none ${fs ? '' : 'rounded-xl'} ${className}`}
       style={wide ? { width: 'fit-content', maxWidth: '100%' } : undefined}
       onMouseMove={() => playing && poke()}
     >
@@ -1381,14 +1383,16 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
         </div>
       )}
 
-      {/* Big centre button */}
-      {(!playing || waiting) && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
-          <div className={`w-16 h-16 rounded-full flex items-center justify-center backdrop-blur-md ${started && !waiting ? 'bg-black/50' : 'bg-gradient-to-br from-violet-600/90 to-cyan-500/90 shadow-lg shadow-violet-500/30'}`}>
+      {/* Centre controls (YouTube style): previous, play / pause, next. Shown with the controls, always white. */}
+      {(!playing || waiting || showUi) && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center gap-6 pointer-events-none">
+          {onPrev && !waiting && <button onClick={e => { e.stopPropagation(); onPrev(); }} className="pointer-events-auto w-11 h-11 rounded-full bg-black/45 flex items-center justify-center" aria-label="الفيديو السابق"><SkipBack size={22} color="#fff" fill="#fff" /></button>}
+          <button onClick={e => { e.stopPropagation(); if (!waiting) { toggle(); poke(); } }} className={`pointer-events-auto w-16 h-16 rounded-full flex items-center justify-center ${started && !waiting ? 'bg-black/50' : 'bg-gradient-to-br from-violet-600/90 to-cyan-500/90 shadow-lg shadow-violet-500/30'}`} aria-label={playing ? 'إيقاف' : 'تشغيل'}>
             {waiting
               ? <RefreshCw size={26} color="#fff" className="animate-spin" />
-              : <Play size={28} color="#fff" className="translate-x-0.5" fill="#fff" />}
-          </div>
+              : playing ? <Pause size={28} color="#fff" fill="#fff" /> : <Play size={28} color="#fff" className="translate-x-0.5" fill="#fff" />}
+          </button>
+          {onNext && !waiting && <button onClick={e => { e.stopPropagation(); onNext(); }} className="pointer-events-auto w-11 h-11 rounded-full bg-black/45 flex items-center justify-center" aria-label="الفيديو التالي"><SkipForward size={22} color="#fff" fill="#fff" /></button>}
         </div>
       )}
 
@@ -1692,6 +1696,96 @@ function QueueChip({ files, onRemove, onClear }: { files: File[]; onRemove: (i: 
         ))}
       </div>
     </div>
+  );
+}
+
+// ============ Send preview (WhatsApp style): full screen, swipe between pictures / videos, zoom, caption under each, pencil on demand ============
+type SendItem = { file: File; url: string; kind: 'image' | 'video' | 'file'; caption: string };
+function ZoomBox({ children, onScaled }: { children: React.ReactNode; onScaled?: (z: boolean) => void }) {
+  const [t, setT] = useState({ s: 1, x: 0, y: 0 });
+  const g = useRef<{ d: number; s: number; x: number; y: number; px: number; py: number; n: number } | null>(null);
+  const lastTap = useRef(0);
+  const set = (v: { s: number; x: number; y: number }) => { setT(v); onScaled?.(v.s > 1.02); };
+  const dist = (a: React.Touch, b: React.Touch) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  return (
+    <div
+      className="w-full h-full flex items-center justify-center overflow-hidden"
+      style={{ touchAction: t.s > 1 ? 'none' : 'pan-y' }}
+      onTouchStart={e => {
+        if (e.touches.length === 2) g.current = { d: dist(e.touches[0], e.touches[1]), s: t.s, x: t.x, y: t.y, px: 0, py: 0, n: 2 };
+        else if (e.touches.length === 1) {
+          g.current = { d: 0, s: t.s, x: t.x, y: t.y, px: e.touches[0].clientX, py: e.touches[0].clientY, n: 1 };
+          const now = Date.now();
+          if (now - lastTap.current < 280) { set(t.s > 1 ? { s: 1, x: 0, y: 0 } : { s: 2.5, x: 0, y: 0 }); lastTap.current = 0; } else lastTap.current = now;
+        }
+      }}
+      onTouchMove={e => {
+        const c = g.current; if (!c) return;
+        if (e.touches.length === 2 && c.n === 2) { const s = Math.max(1, Math.min(5, c.s * (dist(e.touches[0], e.touches[1]) / c.d))); set({ s, x: s === 1 ? 0 : c.x, y: s === 1 ? 0 : c.y }); }
+        else if (e.touches.length === 1 && c.n === 1 && t.s > 1) set({ s: t.s, x: c.x + e.touches[0].clientX - c.px, y: c.y + e.touches[0].clientY - c.py });
+      }}
+      onTouchEnd={() => { g.current = null; if (t.s <= 1.02) set({ s: 1, x: 0, y: 0 }); }}
+      onDoubleClick={() => set(t.s > 1 ? { s: 1, x: 0, y: 0 } : { s: 2.5, x: 0, y: 0 })}
+      onWheel={e => { const s = Math.max(1, Math.min(5, t.s * (e.deltaY < 0 ? 1.15 : 0.87))); set({ s, x: s === 1 ? 0 : t.x, y: s === 1 ? 0 : t.y }); }}
+    >
+      <div className="max-w-full max-h-full flex items-center justify-center" style={{ transform: `translate(${t.x}px, ${t.y}px) scale(${t.s})`, transition: g.current ? 'none' : 'transform .18s' }}>{children}</div>
+    </div>
+  );
+}
+
+function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: (items: { file: File; caption: string }[]) => void; onCancel: () => void }) {
+  const [items, setItems] = useState<SendItem[]>(() => files.map(f => { const k = detectMediaKind(f); return { file: f, url: k === 'file' ? '' : URL.createObjectURL(f), kind: k, caption: '' }; }));
+  const [i, setI] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
+  const [editing, setEditing] = useState<File | null>(null);
+  const sx = useRef<number | null>(null);
+  const itemsRef = useRef(items); itemsRef.current = items;
+  useEffect(() => () => { itemsRef.current.forEach(x => { if (x.url) URL.revokeObjectURL(x.url); }); }, []);
+  useEffect(() => { if (items.length === 0) onCancel(); }, [items.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cur = items[Math.min(i, items.length - 1)];
+  if (!cur) return null;
+  const go = (n: number) => { setZoomed(false); setI(Math.max(0, Math.min(items.length - 1, n))); };
+  const remove = () => { URL.revokeObjectURL(cur.url); setItems(l => l.filter((_, k) => k !== i)); setI(v => Math.max(0, Math.min(v, items.length - 2))); setZoomed(false); };
+  const setCap = (c: string) => setItems(l => l.map((x, k) => (k === i ? { ...x, caption: c.slice(0, 1000) } : x)));
+  return createPortal(
+    <div dir="ltr" className="kix-force-dark kan-always-white fixed inset-x-0 z-[200] bg-black flex flex-col" style={KB_BOX}>
+      <div className="flex items-center justify-between px-3 py-2 shrink-0" style={{ paddingTop: 'max(env(safe-area-inset-top), 8px)' }}>
+        <button onClick={onCancel} className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center" aria-label="إلغاء"><X size={20} color="#fff" /></button>
+        <span className="text-white text-sm font-semibold tabular-nums">{items.length > 1 ? `${i + 1} / ${items.length}` : ''}</span>
+        <div className="flex items-center gap-2">
+          {cur.kind === 'image' && !/gif|webp/.test(cur.file.type) && <button onClick={() => setEditing(cur.file)} className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center" aria-label="تعديل / رسم"><Pencil size={18} color="#fff" /></button>}
+          <button onClick={remove} className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center" aria-label="حذف"><Trash2 size={18} color="#fff" /></button>
+        </div>
+      </div>
+      <div
+        className="relative flex-1 min-h-0"
+        onTouchStart={e => { sx.current = e.touches.length === 1 ? e.touches[0].clientX : null; }}
+        onTouchEnd={e => { const x0 = sx.current; sx.current = null; if (x0 == null || zoomed) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 60) go(i + (dx < 0 ? 1 : -1)); }}
+      >
+        <ZoomBox key={cur.url || cur.file.name} onScaled={setZoomed}>
+          {cur.kind === 'image' ? <img src={cur.url} alt="" draggable={false} className="max-w-full max-h-full object-contain select-none" />
+            : cur.kind === 'video' ? <video src={cur.url} controls playsInline className="max-w-full max-h-full" />
+              : <div className="flex flex-col items-center gap-2 text-white"><FileText size={56} color="#67e8f9" /><div className="text-sm max-w-[260px] truncate" dir="auto">{cur.file.name}</div><div className="text-xs text-white/60">{formatBytes(cur.file.size)}</div></div>}
+        </ZoomBox>
+        {items.length > 1 && i > 0 && <button onClick={() => go(i - 1)} className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 items-center justify-center"><ChevronLeft size={22} color="#fff" /></button>}
+        {items.length > 1 && i < items.length - 1 && <button onClick={() => go(i + 1)} className="hidden sm:flex absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 items-center justify-center"><ChevronRight size={22} color="#fff" /></button>}
+      </div>
+      {items.length > 1 && (
+        <div className="flex gap-2 px-3 py-2 overflow-x-auto shrink-0 no-scrollbar">
+          {items.map((x, k) => (
+            <button key={x.url + k} onClick={() => go(k)} className={`relative shrink-0 w-12 h-12 rounded-lg overflow-hidden bg-white/10 ${k === i ? 'ring-2 ring-white' : 'opacity-60'}`}>
+              {x.kind === 'image' ? <img src={x.url} alt="" className="w-full h-full object-cover" /> : x.kind === 'video' ? <video src={x.url} className="w-full h-full object-cover" /> : <FileText size={20} color="#fff" className="m-auto mt-3" />}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex items-center gap-2 px-3 pt-1 shrink-0" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
+        <input dir="auto" value={cur.caption} onChange={e => setCap(e.target.value)} placeholder="أضف تعليقاً..." className="flex-1 min-w-0 px-4 py-2.5 bg-white/10 rounded-full text-[16px] text-white placeholder-gray-400 focus:outline-none" />
+        <button onClick={() => onSend(items.map(x => ({ file: x.file, caption: x.caption })))} className="w-11 h-11 rounded-full bg-gradient-to-br from-violet-600 to-cyan-500 flex items-center justify-center shrink-0" aria-label="إرسال"><Send size={19} color="#fff" className="-translate-x-0.5" /></button>
+      </div>
+      {editing && <MediaEditor file={editing} onDone={f => { setItems(l => l.map(x => { if (x.file !== editing) return x; URL.revokeObjectURL(x.url); return { ...x, file: f, url: URL.createObjectURL(f) }; })); setEditing(null); }} onDelete={() => { setEditing(null); remove(); }} onCancel={() => setEditing(null)} />}
+    </div>,
+    document.body
   );
 }
 
@@ -2740,8 +2834,10 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
     const enabled = () => kixGet(KIX_GESTURES_ON) !== '0' && readGestures(uid).length > 0;
     const mid = (ts: TouchList): GPt => ({ x: (ts[0].clientX + ts[1].clientX) / 2, y: (ts[0].clientY + ts[1].clientY) / 2 });
     const gap = (ts: TouchList) => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
-    let mode: 'one' | 'two' | 'mouse' = 'two';
-    const begin = (p: GPt, d: number, m: 'one' | 'two' | 'mouse' = 'two') => { path = [p]; active = true; startDist = d; ok = true; mode = m; };
+    let mode: 'one' | 'two' | 'mouse' | 'hold' = 'two';
+    let firstT: { id: number; x: number; y: number; t: number; moved: boolean } | null = null; // the finger that rests on the screen
+    let holdId = -1; // the second finger that draws while the first one holds still
+    const begin = (p: GPt, d: number, m: 'one' | 'two' | 'mouse' | 'hold' = 'two') => { path = [p]; active = true; startDist = d; ok = true; mode = m; };
     // A drawing is curvy and wide; a scroll / swipe is a nearly straight line. One finger only counts when it looks like a drawing.
     const drawLike = (q: GPt[]): boolean => {
       if (q.length < 8) return false;
@@ -2799,12 +2895,30 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
     };
     const skipEl = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.('input,textarea,select,video,canvas,[contenteditable],[data-noswipe],[data-kix-skip],[data-pinch-ok],[role=slider],input[type=range]');
     const ts = (e: TouchEvent) => {
-      if (active || !enabled()) return;
-      if (e.touches.length === 2) begin(mid(e.touches), gap(e.touches), 'two');
-      else if (e.touches.length === 1 && !skipEl(e.target)) begin({ x: e.touches[0].clientX, y: e.touches[0].clientY }, 0, 'one');
+      if (!enabled()) return;
+      if (e.touches.length === 1) firstT = { id: e.touches[0].identifier, x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), moved: false };
+      if (active && !(mode === 'one' && e.touches.length === 2)) return;
+      if (e.touches.length === 2) {
+        // One finger rests (it stops any movement), the other finger draws.
+        const f = firstT;
+        if (f && !f.moved && Date.now() - f.t > 160) {
+          const nt = Array.from(e.touches).find(x => x.identifier !== f.id);
+          if (nt && !skipEl(nt.target)) { holdId = nt.identifier; begin({ x: nt.clientX, y: nt.clientY }, 0, 'hold'); return; }
+        }
+        if (active) return;
+        begin(mid(e.touches), gap(e.touches), 'two');
+      } else if (e.touches.length === 1 && !skipEl(e.target)) begin({ x: e.touches[0].clientX, y: e.touches[0].clientY }, 0, 'one');
     };
     const tm = (e: TouchEvent) => {
+      if (firstT && mode !== 'hold') { const f = Array.from(e.touches).find(x => x.identifier === firstT!.id); if (f && Math.hypot(f.clientX - firstT.x, f.clientY - firstT.y) > 12) firstT.moved = true; }
       if (!active) return;
+      if (mode === 'hold') {
+        const d = Array.from(e.touches).find(x => x.identifier === holdId);
+        if (!d || e.touches.length < 2) { ok = false; return; }
+        add({ x: d.clientX, y: d.clientY });
+        if (e.cancelable) e.preventDefault(); // nothing scrolls, zooms or moves while a finger is held
+        return;
+      }
       if (mode === 'one') { if (e.touches.length !== 1) { ok = false; return; } add({ x: e.touches[0].clientX, y: e.touches[0].clientY }); return; } // browsing keeps working normally
       if (e.touches.length !== 2) { ok = false; return; }
       if (startDist && Math.abs(gap(e.touches) - startDist) / startDist > 0.35) ok = false; // a pinch, not a drawing
@@ -3673,6 +3787,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   const [media, setMedia] = useState<{ type: 'image' | 'video' | 'file'; url: string; file: File } | null>(null);
   const [editImg, setEditImg] = useState<File | null>(null);
   const [queue, setQueue] = useState<File[]>([]);
+  const [previewFiles, setPreviewFiles] = useState<File[] | null>(null);
   const [ups, setUps] = useState<Record<string, number>>({});
   const trackUp = (key: string, pct: number | null) => setUps(u => { const n = { ...u }; if (pct === null) delete n[key]; else n[key] = pct; return n; });
   const [replyingTo, setReplyingTo] = useState<GroupMessage | null>(null);
@@ -3681,6 +3796,14 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   const [reactingTo, setReactingTo] = useState<string | null>(null);
   const [gsel, setGsel] = useState<string[] | null>(null);
   const justClosed = useRef(0);
+  // The reaction bar / action buttons open under the message: when it is the last one and the keyboard is open they used to sit half under it. Scroll them fully into view.
+  useEffect(() => {
+    if (!reactingTo && !activeMsgId) return;
+    const run = () => { document.querySelectorAll<HTMLElement>('[data-msg-ui]').forEach(el => el.scrollIntoView({ block: 'nearest', inline: 'nearest' })); };
+    const a = window.setTimeout(run, 30), b = window.setTimeout(run, 260);
+    window.addEventListener('kix-vv', run);
+    return () => { window.clearTimeout(a); window.clearTimeout(b); window.removeEventListener('kix-vv', run); };
+  }, [reactingTo, activeMsgId]);
   // Changed your mind? Tapping anywhere outside the reaction bar / action buttons just closes them.
   useEffect(() => {
     if (!reactingTo && !activeMsgId) return;
@@ -3737,13 +3860,8 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   const { fab, onScroll, onUserScroll, jumpDown } = useChatStick(scrollRef, group.messages, currentUser.id, group.id, group.messages.length > limit ? () => setLimit(l => l + 40) : undefined);
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { first, rest } = takeFiles(e, !!media, setError);
-    if (first) {
-      const kind = detectMediaKind(first);
-      setMedia({ type: kind, url: kind === 'file' ? '' : URL.createObjectURL(first), file: first });
-      if (kind === 'image' && !/gif|webp/.test(first.type)) setEditImg(first);
-    }
-    if (rest.length) setQueue(q => [...q, ...rest]);
+    const { first, rest } = takeFiles(e, false, setError);
+    if (first) setPreviewFiles([first, ...rest]); // full-screen preview: pictures / videos / files, zoom, caption, pencil on demand
   };
 
   // Instant sending: shown at once, saved in the background (removed again only if it fails).
@@ -4092,7 +4210,8 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                 <button onClick={() => setReplyingTo(null)} className="p-1 text-gray-400 hover:text-white" aria-label="إلغاء الرد"><X size={16} /></button>
               </div>
             )}
-            {editImg && <MediaEditor file={editImg} onDone={f => { if (media?.url) URL.revokeObjectURL(media.url); setMedia({ type: 'image', url: URL.createObjectURL(f), file: f }); setEditImg(null); }} onDelete={() => { if (media?.url) URL.revokeObjectURL(media.url); setMedia(null); setEditImg(null); }} onCancel={() => setEditImg(null)} />}
+            {previewFiles && <MediaSendPreview files={previewFiles} onCancel={() => setPreviewFiles(null)} onSend={its => { const reply = replyingTo; setPreviewFiles(null); setReplyingTo(null); its.forEach((it, k) => { void send({ text: it.caption, file: it.file, mediaType: detectMediaKind(it.file), fileName: it.file.name, replyToId: k === 0 ? reply?.id : undefined }); }); }} />}
+      {editImg && <MediaEditor file={editImg} onDone={f => { if (media?.url) URL.revokeObjectURL(media.url); setMedia({ type: 'image', url: URL.createObjectURL(f), file: f }); setEditImg(null); }} onDelete={() => { if (media?.url) URL.revokeObjectURL(media.url); setMedia(null); setEditImg(null); }} onCancel={() => setEditImg(null)} />}
             {media && (
               <div className="flex items-center gap-3 mb-2 p-2 rounded-xl bg-gray-800">
                 {media.type === 'image' && <button onClick={() => setEditImg(media.file)} className="relative shrink-0" aria-label="تعديل"><img decoding="async" src={media.url} alt="" className="w-12 h-12 rounded-lg object-cover" /><span className="absolute -bottom-1 -end-1 text-[11px] bg-violet-600 rounded-full w-5 h-5 flex items-center justify-center">✏️</span></button>}
@@ -4560,17 +4679,18 @@ function NotificationsTab({ currentUser, users, notifications, setNotifications,
     group_add: { icon: <Users size={12} />, tint: 'bg-amber-500', text: n => `أضافك إلى مجموعة ${n.snippet}` },
   };
 
-  const fresh = notifications.filter(n => !n.read);
-  const older = notifications.filter(n => n.read);
-  const renderItem = (n: AppNotification, i: number) => {
-    const actor = n.actorId ? users.find(u => u.id === n.actorId) : undefined;
+  const [growN, growNRef] = useGrowList(notifications.length, 30);
+  const shownNotifs = useMemo(() => notifications.slice(0, growN), [notifications, growN]);
+  const fresh = shownNotifs.filter(n => !n.read);
+  const older = shownNotifs.filter(n => n.read);
+  const notifUsers = useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
+  const renderItem = (n: AppNotification, _i: number) => {
+    const actor = n.actorId ? notifUsers.get(n.actorId) : undefined;
     const m = meta[n.type];
     return (
-      <motion.button
+      <button
         key={n.id}
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: Math.min(i, 8) * 0.03 }}
+        style={{ contentVisibility: 'auto', containIntrinsicSize: '0 68px' }}
         onClick={() => open(n)}
         className={`w-full flex items-center gap-3 p-3 rounded-2xl border text-right transition-colors ${n.read ? 'bg-gray-900/60 border-white/5 hover:border-white/10' : 'bg-violet-500/10 border-violet-400/25 hover:border-violet-400/40'}`}
       >
@@ -4583,7 +4703,7 @@ function NotificationsTab({ currentUser, users, notifications, setNotifications,
           <p className="text-[11px] text-gray-500 mt-0.5">{timeAgo(n.createdAt)}</p>
         </div>
         {!n.read && <span className="w-2.5 h-2.5 rounded-full bg-gradient-to-br from-violet-500 to-cyan-400 shrink-0" />}
-      </motion.button>
+      </button>
     );
   };
 
@@ -4661,6 +4781,7 @@ function NotificationsTab({ currentUser, users, notifications, setNotifications,
           {fresh.map(renderItem)}
           {older.length > 0 && <p className="text-xs font-semibold text-gray-500 px-1 pt-2">سابقاً</p>}
           {older.map((n, i) => renderItem(n, i + fresh.length))}
+          {growN < notifications.length && <div ref={growNRef} className="h-8" />}
           <button onClick={() => void clearAll()} className="w-full mt-2 py-2.5 rounded-full text-xs text-gray-500 hover:text-red-400">مسح كل الإشعارات</button>
         </div>
       )}
@@ -6399,6 +6520,16 @@ async function isAnimatedImage(f: Blob): Promise<boolean> {
 }
 // Pictures that can be see-through (PNG / WebP stickers) stay see-through: JPEG has no transparency, so turning a sticker
 // into JPEG painted its empty background BLACK. Those go to WebP (or stay as they are), and animated ones are never touched.
+// Profile / cover pictures: any phone photo (HEIC, huge camera files, files with no type) is converted first, then shrunk to a normal JPEG.
+async function kixProfileImageBlob(f: File, max = 1400): Promise<Blob> {
+  const n = await normalizePickedMedia(f);
+  if (!(n.type || f.type).startsWith('image/')) throw new Error('not-an-image');
+  const dataUrl = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(n); });
+  const blob = await (await fetch(await shrinkImage(dataUrl, max))).blob();
+  if (!blob.size) throw new Error('empty');
+  return blob;
+}
+
 async function shrinkImageFile(f: File): Promise<File> {
   try {
     if (!f.type.startsWith('image/') || f.type === 'image/gif' || f.size < 150000) return f;
@@ -8444,6 +8575,9 @@ export default function App() {
     setScreens(prev => prev.slice(0, -1));
     if (top.k === 'profile') restoreScroll(top.y);
   };
+  // Videos and My Profile stay mounted once opened, so coming back to them shows exactly what you were doing (the open video, the scroll, the sub-tab).
+  const [kept, setKept] = useState<{ videos: boolean; profile: boolean }>({ videos: false, profile: false });
+  useEffect(() => { if (activeTab === 'videos' || activeTab === 'profile') setKept(k => (k[activeTab] ? k : { ...k, [activeTab]: true })); }, [activeTab]);
   const goTab = (tab: typeof activeTab) => {
     startTransition(() => {
       setScreens([]);
@@ -8604,6 +8738,14 @@ export default function App() {
   };
   // Home icon: from any other screen -> back to Home. On Home: ONE tap = animated glide to the top; DOUBLE tap = refresh the feed (pill + spinning icon).
   const lastHomeTap = useRef(0);
+  const lastTabTap = useRef<{ tab: string; t: number }>({ tab: '', t: 0 });
+  const onTabRepeat = (tab: 'videos' | 'profile') => {
+    const now = Date.now();
+    const dbl = lastTabTap.current.tab === tab && now - lastTabTap.current.t < 420;
+    lastTabTap.current = dbl ? { tab: '', t: 0 } : { tab, t: now };
+    glideToTop();
+    if (dbl) window.dispatchEvent(new CustomEvent('kix-tab-reset', { detail: tab })); // second tap: go back to the tab's first screen and refresh it
+  };
   const onHomeTap = () => {
     if (activeTab !== 'feed' || viewedUserId) {
       goTab('feed');
@@ -8846,9 +8988,9 @@ export default function App() {
               <ReelsTab startId={reelStart} onBack={() => { setReelStart(null); goTab('feed'); }} posts={posts} setPosts={setPosts} users={users} setUsers={setUsers} currentUser={currentUser} onOpenProfile={openProfile} onCreate={() => goTab('create')} onLoadPage={loadPostsPage} />
             </motion.div>
           )}
-          {!viewedUserId && activeTab === 'videos' && (
-            <motion.div key="videos" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16, ease: 'easeOut' }}>
-              <VideosTab posts={posts} setPosts={setPosts} users={users} currentUser={currentUser} onOpenProfile={openProfile} onCreate={() => goTab('create')} onLoadPage={loadPostsPage} setUsers={setUsers} />
+          {(kept.videos || activeTab === 'videos') && (
+            <motion.div key="videos" style={{ display: !viewedUserId && activeTab === 'videos' ? undefined : 'none' }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16, ease: 'easeOut' }}>
+              <VideosTab visible={!viewedUserId && activeTab === 'videos'} posts={posts} setPosts={setPosts} users={users} currentUser={currentUser} onOpenProfile={openProfile} onCreate={() => goTab('create')} onLoadPage={loadPostsPage} setUsers={setUsers} />
             </motion.div>
           )}
           {!viewedUserId && activeTab === 'create' && (
@@ -8856,8 +8998,8 @@ export default function App() {
               <CreatePost currentUser={currentUser} setPosts={setPosts} users={users} setActiveTab={goTab} />
             </motion.div>
           )}
-          {!viewedUserId && activeTab === 'profile' && (
-            <motion.div key="profile" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16, ease: 'easeOut' }}>
+          {(kept.profile || activeTab === 'profile') && (
+            <motion.div key="profile" style={{ display: !viewedUserId && activeTab === 'profile' ? undefined : 'none' }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16, ease: 'easeOut' }}>
               <ProfileTab currentUser={currentUser} users={users} posts={posts} setUsers={setUsers} setPosts={setPosts} onOpenProfile={openProfile} onLoadPage={loadPostsPage} />
             </motion.div>
           )}
@@ -8929,7 +9071,7 @@ export default function App() {
                 <button
                   key={tab}
                   data-tab={tab}
-                  onClick={() => (tab === 'feed' ? onHomeTap() : tab === 'messages' && activeTab === 'messages' ? (setSelectedChat(null), window.dispatchEvent(new Event('kan-messages-home'))) : goTab(tab))}
+                  onClick={() => (tab === 'feed' ? onHomeTap() : tab !== 'reels' && activeTab === tab && !viewedUserId ? onTabRepeat(tab) : goTab(tab))}
                   className={`relative flex-1 min-w-0 flex flex-col items-center gap-0.5 px-0.5 py-2 rounded-2xl transition-[transform,color] duration-150 active:scale-95 ${active ? 'text-white' : 'text-gray-300 hover:text-white'}`}
                 >
                   <Icon key={tab === 'feed' ? `hb${homeBounce}` : undefined} size={tab === 'reels' ? 31 : 24} strokeWidth={active ? 2.4 : 2} className={`${active ? 'text-cyan-300' : ''} ${tab === 'feed' && homeRefreshing ? 'kan-home-spin' : tab === 'feed' && homeBounce > 0 ? 'kan-home-pop' : ''}`} />
@@ -11001,6 +11143,8 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
   );
 }
 
+// Videos already watched in this session (for the previous-video button).
+const kixTrail: string[] = [];
 function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile, onOpenRelated, onBack, wl, onToggleWl, subsOf, onChannel, isSub, onToggleSub, pls, onTogglePl, onCreatePl }: {
   post: Post;
   users: User[];
@@ -11040,7 +11184,7 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
           <ChevronRight size={18} color="#fff" /> {t('رجوع')}
         </button>
         <div className="aspect-video w-full bg-black sm:rounded-xl overflow-hidden">
-          <VideoPlayer key={post.id} src={post.media!.url} poster={post.coverUrl} className="w-full h-full object-contain" />
+          <VideoPlayer key={post.id} src={post.media!.url} poster={post.coverUrl} className="w-full h-full object-contain" onNext={related.length ? () => { kixTrail.push(post.id); onOpenRelated(related.find(r => r.id !== post.id)?.id ?? related[0].id); } : undefined} onPrev={kixTrail.length ? () => { const p = kixTrail.pop(); if (p) onOpenRelated(p); } : undefined} />
         </div>
         <div className="px-4 sm:px-0 mt-3">
           <h1 className="text-lg font-bold text-white leading-snug">{post.title || 'فيديو'}</h1>
@@ -11860,7 +12004,8 @@ function VideoLibrary({ posts, users, currentUser, wl, hist, pls, onOpen, onTogg
   );
 }
 
-function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfile, onCreate, onLoadPage }: {
+function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfile, onCreate, onLoadPage, visible = true }: {
+  visible?: boolean; // the tab stays mounted while hidden (it remembers the open video)
   posts: Post[];
   setPosts: React.Dispatch<React.SetStateAction<Post[]>>;
   users: User[];
@@ -11874,7 +12019,7 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
   const [results, setResults] = useState<Post[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [watchId, setWatchId] = useState<string | null>(null);
-  useBackLayer(watchId !== null, () => setWatchId(null), 20);
+  useBackLayer(watchId !== null && visible, () => setWatchId(null), 20);
   const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(false);
   const sentinel = useRef<HTMLDivElement>(null);
@@ -11885,6 +12030,12 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
   const [vf, setVf] = useState<'all' | 'subs' | 'saved' | 'lib'>('all');
   const [sort, setSort] = useState<'for' | 'new' | 'top'>('for'); // 'for' = the interest-ranked order (default)
   const [channel, setChannel] = useState<string | null>(null);
+  // Double tap on the Videos icon: back to the first screen of the tab.
+  useEffect(() => {
+    const h = (e: Event) => { if ((e as CustomEvent).detail !== 'videos') return; setWatchId(null); setChannel(null); setQuery(''); setResults(null); setVf('all'); };
+    window.addEventListener('kix-tab-reset', h);
+    return () => window.removeEventListener('kix-tab-reset', h);
+  }, []);
   const wlKey = `kan_wl_${currentUser.id}`;
   const [wl, setWl] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(wlKey) || '[]'); } catch { return []; } });
   const toggleWl = (id: string) => setWl(l => { const n = l.includes(id) ? l.filter(x => x !== id) : [id, ...l]; try { localStorage.setItem(wlKey, JSON.stringify(n)); } catch { /* ignore */ } return n; });
@@ -15065,12 +15216,10 @@ function UserProfile({ userId, currentUser, users, posts, setUsers, setPosts, on
   const changeCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]; e.target.value = '';
     if (!f || coverBusy) return;
-    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) { window.alert('الغلاف يجب أن يكون صورة JPG أو PNG أو WebP'); return; }
-    if (f.size > 8 * 1024 * 1024) { window.alert('حجم الصورة يجب أن لا يتجاوز 8 ميجابايت'); return; }
+    if (f.size > 60 * 1024 * 1024) { window.alert('حجم الصورة كبير جداً'); return; }
     setCoverBusy(true);
     try {
-      const dataUrl = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(f); });
-      const blob = await (await fetch(await shrinkImage(dataUrl, 1400))).blob();
+      const blob = await kixProfileImageBlob(f, 1400);
       const path = `${currentUser.id}/${crypto.randomUUID()}-profile-cover.jpg`;
       const up = await supabase.storage.from(POST_MEDIA_BUCKET).upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
       if (up.error) throw up.error;
@@ -15108,7 +15257,7 @@ function UserProfile({ userId, currentUser, users, posts, setUsers, setPosts, on
         <button onClick={onBack} className="absolute top-3 start-3 flex items-center gap-1 px-3 py-1.5 rounded-full bg-black/40 text-white text-sm backdrop-blur-sm active:scale-95"><ChevronRight size={16} /> {t('رجوع')}</button>
         {user.id === currentUser.id && (
           <>
-            <input ref={coverInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={e => void changeCover(e)} className="hidden" />
+            <input ref={coverInput} type="file" accept="image/*" onChange={e => void changeCover(e)} className="hidden" />
             <button onClick={() => coverInput.current?.click()} disabled={coverBusy} className="absolute bottom-3 end-3 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/50 text-white text-xs backdrop-blur-sm active:scale-95 disabled:opacity-60"><Camera size={14} /> {coverBusy ? '...' : t('صورة الغلاف')}</button>
           </>
         )}
@@ -15167,6 +15316,8 @@ function UserProfile({ userId, currentUser, users, posts, setUsers, setPosts, on
 const KAN_AUTOPLAY_KEY = 'kan_autoplay_home';
 const KAN_OFFLINE_KEY = 'kan_offline_reels';
 const kanFlag = (k: string) => { try { return localStorage.getItem(k) === '1'; } catch { return false; } };
+// Autoplay on Home is ON by default; it is off only when the person switched it off in Settings.
+const kanAutoplayOn = () => { try { return localStorage.getItem(KAN_AUTOPLAY_KEY) !== '0'; } catch { return true; } };
 const kanSetFlag = (k: string, on: boolean) => { try { localStorage.setItem(k, on ? '1' : '0'); } catch { /* ignore */ } };
 const OFFLINE_CACHE = 'kan-offline-reels';
 const OFFLINE_MAX = 60;
@@ -15267,7 +15418,7 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: () => void; la
   );
 }
 function PlaybackSettings({ uid }: { uid: string }) {
-  const [auto, setAuto] = useState(() => kanFlag(KAN_AUTOPLAY_KEY));
+  const [auto, setAuto] = useState(() => kanAutoplayOn());
   const [off, setOff] = useState(() => kanFlag(KAN_OFFLINE_KEY));
   const [prog, setProg] = useState<{ d: number; t: number; fin?: boolean; err?: boolean } | null>(null);
   const saved = Number(localStorage.getItem('kan_offline_n_' + uid) || 0);
@@ -15897,13 +16048,11 @@ function SettingsTab({ currentUser, setUsers }: {
   const [bioPicBusy, setBioPicBusy] = useState(false);
   const setBioPic = async (f: File | null) => {
     if (bioPicBusy) return;
-    if (f && !/^image\/(jpeg|png|webp)$/.test(f.type)) { setSaveError('صورة البايو لازم تكون JPG أو PNG أو WebP'); return; }
     setBioPicBusy(true); setSaveError('');
     try {
       let url: string | null = null;
       if (f) {
-        const dataUrl = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(f); });
-        const blob = await (await fetch(await shrinkImage(dataUrl, 1400))).blob();
+        const blob = await kixProfileImageBlob(f, 1400);
         const path = `${currentUser.id}/${crypto.randomUUID()}-profile-cover.jpg`;
         const up = await supabase.storage.from(POST_MEDIA_BUCKET).upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
         if (up.error) throw up.error;
@@ -15912,7 +16061,7 @@ function SettingsTab({ currentUser, setUsers }: {
       const { error } = await supabase.from('profiles').update({ cover: url }).eq('id', currentUser.id);
       if (error) throw error;
       setUsers(prev => prev.map(u => (u.id === currentUser.id ? { ...u, cover: url ?? undefined } : u)));
-    } catch { setSaveError('تعذّر تغيير صورة البايو، جرّب تاني'); } finally { setBioPicBusy(false); }
+    } catch (err) { console.error(err); setSaveError(err instanceof Error && err.message === 'not-an-image' ? 'الملف ده مش صورة' : 'تعذّر تغيير صورة البايو، جرّب تاني'); } finally { setBioPicBusy(false); }
   };
   const { uploadFile } = useImageUpload(2);
 
@@ -16004,7 +16153,7 @@ function SettingsTab({ currentUser, setUsers }: {
 
         <div>
           <label className="text-sm text-gray-400 mb-2 block">صورة البايو (خلفية بروفايلك)</label>
-          <input ref={bioPicRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={e => { const f = e.target.files?.[0] ?? null; e.target.value = ''; if (f) void setBioPic(f); }} className="hidden" />
+          <input ref={bioPicRef} type="file" accept="image/*" onChange={e => { const f = e.target.files?.[0] ?? null; e.target.value = ''; if (f) void setBioPic(f); }} className="hidden" />
           <div className="relative h-28 rounded-2xl overflow-hidden bg-gray-800">
             {currentUser.cover && <img decoding="async" src={currentUser.cover} alt="" className="absolute inset-0 w-full h-full object-cover" />}
             <div className="absolute inset-0 flex items-center justify-center gap-2 bg-black/30">
@@ -16047,6 +16196,74 @@ function SettingsTab({ currentUser, setUsers }: {
 }
 
 // ============ Messages Tab ============
+// ---- Fast chat lists: rows are plain memoised components, only the first screens are drawn, more appear while you scroll ----
+function useGrowList(total: number, step = 24): [number, (el: HTMLElement | null) => void] {
+  const [n, setN] = useState(step);
+  const ioRef = useRef<IntersectionObserver | null>(null);
+  const totalRef = useRef(total); totalRef.current = total;
+  const ref = useCallback((el: HTMLElement | null) => {
+    ioRef.current?.disconnect(); ioRef.current = null;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) setN(c => (c < totalRef.current ? c + step : c)); }, { rootMargin: '900px 0px' });
+    io.observe(el); ioRef.current = io;
+  }, [step]);
+  useEffect(() => () => ioRef.current?.disconnect(), []);
+  return [Math.min(n, Math.max(total, 0)), ref];
+}
+
+type ConvLp = React.MutableRefObject<{ t?: number; fired: boolean; x: number; y: number }>;
+const ConvRow = memo(function ConvRow({ otherUser, last, unread, mine, lp, onOpen, onMenu }: { otherUser: User; last?: Message; unread: number; mine: boolean; lp: ConvLp; onOpen: (id: string) => void; onMenu: (id: string) => void }) {
+  const id = otherUser.id;
+  return (
+    <button style={{ WebkitTouchCallout: 'none', userSelect: 'none', contentVisibility: 'auto', containIntrinsicSize: '0 72px' }}
+      onPointerDown={e => { lp.current.fired = false; lp.current.x = e.clientX; lp.current.y = e.clientY; window.clearTimeout(lp.current.t); lp.current.t = window.setTimeout(() => { lp.current.fired = true; try { navigator.vibrate?.(15); } catch { /* ignore */ } onMenu(id); }, 450); }}
+      onPointerMove={e => { if (Math.abs(e.clientX - lp.current.x) + Math.abs(e.clientY - lp.current.y) > 10) window.clearTimeout(lp.current.t); }}
+      onPointerUp={() => window.clearTimeout(lp.current.t)} onPointerLeave={() => window.clearTimeout(lp.current.t)} onPointerCancel={() => window.clearTimeout(lp.current.t)}
+      onContextMenu={e => { e.preventDefault(); onMenu(id); }}
+      onClick={() => { if (lp.current.fired) { lp.current.fired = false; return; } onOpen(id); }} className="w-full flex items-center gap-3 p-3 bg-gray-900 border border-gray-800 rounded-xl hover:border-gray-700 text-right">
+      <div className="relative">
+        <Avatar userId={otherUser.id} src={otherUser.avatar} name={otherUser.displayName} size="lg" />
+        {unread > 0 && (
+          <span className="absolute -top-1 -right-1 w-5 h-5 bg-violet-500 rounded-full text-xs flex items-center justify-center font-bold">
+            {unread > 9 ? '9+' : unread}
+          </span>
+        )}
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center justify-between">
+          <span className="font-medium text-white truncate">{otherUser.displayName}</span>
+          {last && <span className="text-xs text-gray-500">{formatTime(last.timestamp)}</span>}
+        </div>
+        <p className={`text-sm truncate mt-0.5 ${unread > 0 ? 'text-white font-medium' : 'text-gray-500'}`}>
+          {last
+            ? `${mine ? 'أنت: ' : ''}${last.media?.type === 'voice' ? '🎤 رسالة صوتية' : last.media ? '📷 وسائط' : chatPreviewText(last.text)}`
+            : 'ابدأ المحادثة'}
+        </p>
+      </div>
+    </button>
+  );
+});
+
+const GroupRow = memo(function GroupRow({ g, last, lastName, unread, onOpen }: { g: Group; last?: GroupMessage; lastName: string; unread: number; onOpen: (id: string) => void }) {
+  return (
+    <button onClick={() => onOpen(g.id)} style={{ contentVisibility: 'auto', containIntrinsicSize: '0 72px' }} className="w-full flex items-center gap-3 p-3 bg-gray-900 border border-gray-800 rounded-xl hover:border-gray-700 text-right">
+      <div className="relative">
+        <GroupAvatar name={g.name} src={g.avatar} size="lg" />
+        {unread > 0 && <span className="absolute -top-1 -right-1 w-5 h-5 bg-violet-500 rounded-full text-xs flex items-center justify-center font-bold">{unread > 9 ? '9+' : unread}</span>}
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center justify-between">
+          <span className="font-medium text-white truncate">{g.name}</span>
+          {last && <span className="text-xs text-gray-500">{formatTime(last.timestamp)}</span>}
+        </div>
+        <p className={`text-sm truncate mt-0.5 ${unread > 0 ? 'text-white font-medium' : 'text-gray-500'}`}>
+          {last ? (last.isSystem ? `${lastName} ${last.text}` : `${lastName}: ${groupMsgPreview(last)}`) : `${g.members.length} عضو`}
+        </p>
+      </div>
+    </button>
+  );
+});
+
 function MessagesTab({ currentUser, users, conversations, setConversations, groups, setGroups, reloadGroups, openGroupId, onGroupOpened, onActiveGroupChange, selectedChat, setSelectedChat }: {
   currentUser: User; users: User[];
   conversations: Conversation[];
@@ -16060,11 +16277,28 @@ function MessagesTab({ currentUser, users, conversations, setConversations, grou
   selectedChat: string | null;
   setSelectedChat: (id: string | null) => void;
 }) {
-  const clearedMap = readCleared(currentUser.id);
-  const myConversations = conversations
-    .filter(c => c.participants.includes(currentUser.id))
-    .filter(c => { const o = c.participants.find(id => id !== currentUser.id); return !(o && clearedMap[o] && c.messages.length === 0); })
-    .sort((a, b) => b.lastActivity - a.lastActivity);
+  const [convMenu, setConvMenu] = useState<string | null>(null); // the person whose chat row was long-pressed
+  const myConversations = useMemo(() => {
+    const clearedMap = readCleared(currentUser.id);
+    return conversations
+      .filter(c => c.participants.includes(currentUser.id))
+      .filter(c => { const o = c.participants.find(id => id !== currentUser.id); return !(o && clearedMap[o] && c.messages.length === 0); })
+      .sort((a, b) => b.lastActivity - a.lastActivity);
+  }, [conversations, currentUser.id, convMenu]);
+  const usersById = useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
+  const convRows = useMemo(() => {
+    const out: { id: string; otherUser: User; last?: Message; unread: number }[] = [];
+    for (const conv of myConversations) {
+      const oid = conv.participants.find(id => id !== currentUser.id);
+      const otherUser = oid ? usersById.get(oid) : undefined;
+      if (!otherUser) continue;
+      let unread = 0;
+      for (const m of conv.messages) if (m.senderId !== currentUser.id && !m.read) unread++;
+      out.push({ id: conv.id, otherUser, last: conv.messages[conv.messages.length - 1], unread });
+    }
+    return out;
+  }, [myConversations, usersById, currentUser.id]);
+  const directUnread = useMemo(() => convRows.reduce((n, r) => n + r.unread, 0), [convRows]);
   const [section, setSection] = useState<'direct' | 'groups'>('direct');
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   useBackLayer(selectedGroup !== null, () => setSelectedGroup(null), 20);
@@ -16078,12 +16312,18 @@ function MessagesTab({ currentUser, users, conversations, setConversations, grou
     }
   }, [openGroupId, groups]); // eslint-disable-line react-hooks/exhaustive-deps
   const [creatingGroup, setCreatingGroup] = useState(false);
-  const [convMenu, setConvMenu] = useState<string | null>(null); // the person whose chat row was long-pressed
   const lp = useRef<{ t?: number; fired: boolean; x: number; y: number }>({ fired: false, x: 0, y: 0 });
   useBlocks();
-  const myGroups = groups.slice().sort((a, b) => b.lastActivity - a.lastActivity);
-  const directUnread = myConversations.reduce((n, c) => n + c.messages.filter(m => m.senderId !== currentUser.id && !m.read).length, 0);
-  const groupsUnread = myGroups.reduce((n, g) => n + groupUnread(g, currentUser.id), 0);
+  const myGroups = useMemo(() => groups.slice().sort((a, b) => b.lastActivity - a.lastActivity), [groups]);
+  const groupRows = useMemo(() => myGroups.map(g => {
+    const last = g.messages[g.messages.length - 1];
+    return { g, last, unread: groupUnread(g, currentUser.id), lastName: last ? (last.senderId === currentUser.id ? 'أنت' : usersById.get(last.senderId)?.displayName ?? '') : '' };
+  }), [myGroups, usersById, currentUser.id]);
+  const groupsUnread = useMemo(() => groupRows.reduce((n, r) => n + r.unread, 0), [groupRows]);
+  const [growG, growGRef] = useGrowList(groupRows.length);
+  const [growC, growCRef] = useGrowList(convRows.length);
+  const openConv = useCallback((id: string) => setSelectedChat(id), [setSelectedChat]);
+  const openGrp = useCallback((id: string) => setSelectedGroup(id), []);
   const activeGroup = selectedGroup ? groups.find(g => g.id === selectedGroup) : undefined;
 
   const chatUser = selectedChat ? users.find(u => u.id === selectedChat) : null;
@@ -16143,28 +16383,8 @@ function MessagesTab({ currentUser, users, conversations, setConversations, grou
           </div>
         ) : (
           <div className="space-y-2">
-            {myGroups.map((g, gi) => {
-              const last = [...g.messages].reverse()[0];
-              const unread = groupUnread(g, currentUser.id);
-              const lastName = last ? (last.senderId === currentUser.id ? 'أنت' : users.find(u => u.id === last.senderId)?.displayName ?? '') : '';
-              return (
-                <motion.button key={g.id} style={{ animationDelay: `${Math.min(gi, 8) * 28}ms` }} onClick={() => setSelectedGroup(g.id)} className="kan-row w-full flex items-center gap-3 p-3 bg-gray-900 border border-gray-800 rounded-xl hover:border-gray-700 transition-[border-color,transform] duration-150 text-right">
-                  <div className="relative">
-                    <GroupAvatar name={g.name} src={g.avatar} size="lg" />
-                    {unread > 0 && <span className="absolute -top-1 -right-1 w-5 h-5 bg-violet-500 rounded-full text-xs flex items-center justify-center font-bold">{unread > 9 ? '9+' : unread}</span>}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-white truncate">{g.name}</span>
-                      {last && <span className="text-xs text-gray-500">{formatTime(last.timestamp)}</span>}
-                    </div>
-                    <p className={`text-sm truncate mt-0.5 ${unread > 0 ? 'text-white font-medium' : 'text-gray-500'}`}>
-                      {last ? (last.isSystem ? `${lastName} ${last.text}` : `${lastName}: ${groupMsgPreview(last)}`) : `${g.members.length} عضو`}
-                    </p>
-                  </div>
-                </motion.button>
-              );
-            })}
+            {groupRows.slice(0, growG).map(r => <GroupRow key={r.g.id} g={r.g} last={r.last} lastName={r.lastName} unread={r.unread} onOpen={openGrp} />)}
+            {growG < groupRows.length && <div ref={growGRef} className="h-8" />}
           </div>
         )
       ) : myConversations.length === 0 ? (
@@ -16175,42 +16395,8 @@ function MessagesTab({ currentUser, users, conversations, setConversations, grou
         </div>
       ) : (
         <div className="space-y-2">
-          {myConversations.map((conv, ci) => {
-            const otherUserId = conv.participants.find(id => id !== currentUser.id)!;
-            const otherUser = users.find(u => u.id === otherUserId);
-            if (!otherUser) return null;
-            const lastMsg = conv.messages[conv.messages.length - 1];
-            const unread = conv.messages.filter(m => m.senderId !== currentUser.id && !m.read).length;
-            return (
-              <motion.button key={conv.id} style={{ animationDelay: `${Math.min(ci, 8) * 28}ms`, WebkitTouchCallout: 'none', userSelect: 'none' }}
-                onPointerDown={e => { lp.current.fired = false; lp.current.x = e.clientX; lp.current.y = e.clientY; window.clearTimeout(lp.current.t); lp.current.t = window.setTimeout(() => { lp.current.fired = true; try { navigator.vibrate?.(15); } catch { /* ignore */ } setConvMenu(otherUserId); }, 450); }}
-                onPointerMove={e => { if (Math.abs(e.clientX - lp.current.x) + Math.abs(e.clientY - lp.current.y) > 10) window.clearTimeout(lp.current.t); }}
-                onPointerUp={() => window.clearTimeout(lp.current.t)} onPointerLeave={() => window.clearTimeout(lp.current.t)} onPointerCancel={() => window.clearTimeout(lp.current.t)}
-                onContextMenu={e => { e.preventDefault(); setConvMenu(otherUserId); }}
-                onClick={() => { if (lp.current.fired) { lp.current.fired = false; return; } setSelectedChat(otherUserId); }} className="kan-row w-full flex items-center gap-3 p-3 bg-gray-900 border border-gray-800 rounded-xl hover:border-gray-700 transition-[border-color,transform] duration-150 text-right">
-                <div className="relative">
-                  <Avatar userId={otherUser.id} src={otherUser.avatar} name={otherUser.displayName} size="lg" />
-                  {unread > 0 && (
-                    <span className="absolute -top-1 -right-1 w-5 h-5 bg-violet-500 rounded-full text-xs flex items-center justify-center font-bold">
-                      {unread > 9 ? '9+' : unread}
-                    </span>
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-white truncate">{otherUser.displayName}</span>
-                    {lastMsg && <span className="text-xs text-gray-500">{formatTime(lastMsg.timestamp)}</span>}
-                  </div>
-                  <p className={`text-sm truncate mt-0.5 ${unread > 0 ? 'text-white font-medium' : 'text-gray-500'}`}>
-                    {lastMsg
-                      ? `${lastMsg.senderId === currentUser.id ? 'أنت: ' : ''}${lastMsg.media?.type === 'voice' ? '🎤 رسالة صوتية' : lastMsg.media ? '📷 وسائط' : chatPreviewText(lastMsg.text)}`
-                      : 'ابدأ المحادثة'
-                    }
-                  </p>
-                </div>
-              </motion.button>
-            );
-          })}
+          {convRows.slice(0, growC).map(r => <ConvRow key={r.id} otherUser={r.otherUser} last={r.last} unread={r.unread} mine={r.last?.senderId === currentUser.id} lp={lp} onOpen={openConv} onMenu={setConvMenu} />)}
+          {growC < convRows.length && <div ref={growCRef} className="h-8" />}
         </div>
       )}
       {convMenu && (() => {
@@ -18645,6 +18831,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   const [media, setMedia] = useState<{ type: 'image' | 'video' | 'file'; url: string; file: File } | null>(null);
   const [editImg, setEditImg] = useState<File | null>(null);
   const [queue, setQueue] = useState<File[]>([]);
+  const [previewFiles, setPreviewFiles] = useState<File[] | null>(null);
   const [ups, setUps] = useState<Record<string, number>>({});
   const trackUp = (key: string, pct: number | null) => setUps(u => { const n = { ...u }; if (pct === null) delete n[key]; else n[key] = pct; return n; });
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
@@ -18659,6 +18846,14 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [reactingTo, setReactingTo] = useState<string | null>(null);
   const justClosed = useRef(0);
+  // The reaction bar / action buttons open under the message: when it is the last one and the keyboard is open they used to sit half under it. Scroll them fully into view.
+  useEffect(() => {
+    if (!reactingTo && !activeMsgId) return;
+    const run = () => { document.querySelectorAll<HTMLElement>('[data-msg-ui]').forEach(el => el.scrollIntoView({ block: 'nearest', inline: 'nearest' })); };
+    const a = window.setTimeout(run, 30), b = window.setTimeout(run, 260);
+    window.addEventListener('kix-vv', run);
+    return () => { window.clearTimeout(a); window.clearTimeout(b); window.removeEventListener('kix-vv', run); };
+  }, [reactingTo, activeMsgId]);
   // Changed your mind? Tapping anywhere outside the reaction bar / action buttons just closes them.
   useEffect(() => {
     if (!reactingTo && !activeMsgId) return;
@@ -19030,14 +19225,8 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   };
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { first, rest } = takeFiles(e, !!media, setError);
-    if (first) {
-      const kind = detectMediaKind(first);
-      if (media && media.url) URL.revokeObjectURL(media.url);
-      setMedia({ type: kind, url: kind === 'file' ? '' : URL.createObjectURL(first), file: first });
-      if (kind === 'image' && !/gif|webp/.test(first.type)) setEditImg(first);
-    }
-    if (rest.length) setQueue(q => [...q, ...rest]);
+    const { first, rest } = takeFiles(e, false, setError);
+    if (first) setPreviewFiles([first, ...rest]); // full-screen preview: pictures / videos / files, zoom, caption, pencil on demand
   };
 
   // One reaction per person per message: tap the same emoji again to remove it.
@@ -19490,6 +19679,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
       </div>
 
       {/* Media Preview */}
+      {previewFiles && <MediaSendPreview files={previewFiles} onCancel={() => setPreviewFiles(null)} onSend={its => { const reply = replyingTo; setPreviewFiles(null); setReplyingTo(null); its.forEach((it, k) => { void send({ text: it.caption, file: it.file, mediaType: detectMediaKind(it.file), fileName: it.file.name, replyToId: k === 0 ? reply?.id : undefined }); }); }} />}
       {editImg && <MediaEditor file={editImg} onDone={f => { if (media?.url) URL.revokeObjectURL(media.url); setMedia({ type: 'image', url: URL.createObjectURL(f), file: f }); setEditImg(null); }} onDelete={() => { if (media?.url) URL.revokeObjectURL(media.url); setMedia(null); setEditImg(null); }} onCancel={() => setEditImg(null)} />}
       {media && (
         <div className="px-4 py-2 bg-gray-900 border-t border-gray-800 relative z-10">
