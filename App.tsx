@@ -8744,6 +8744,8 @@ function AppInner() {
   // Swipe left/right anywhere on the main screens walks through the tabs in nav order:
   // home -> reels -> create -> videos -> my profile (swipe left = next, right = back).
   const swipeRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const dragRef = useRef<{ locked: boolean; dx: number; vx: number; lx: number; lt: number } | null>(null);
   const swipeStart = (e: React.TouchEvent<HTMLElement>) => {
     const t = e.touches[0];
     const host = e.currentTarget;
@@ -8753,21 +8755,69 @@ function AppInner() {
       else if (el.scrollWidth > el.clientWidth + 4 && /(auto|scroll)/.test(getComputedStyle(el).overflowX)) ok = false; // horizontal lists (stories, carousels)
     }
     swipeRef.current = ok ? { x: t.clientX, y: t.clientY, t: Date.now() } : null;
+    dragRef.current = ok ? { locked: false, dx: 0, vx: 0, lx: t.clientX, lt: Date.now() } : null;
   };
-  // Like Instagram: drag your finger to the right = the tab on the left of the current one (reels is left of home), drag left = the one on the right.
-  const swipeTabs = (dx: number) => {
+  // Neighbour tab in nav order: drag right = the tab on the left of the current one, drag left = the one on the right.
+  const neighborTab = (dx: number) => {
     const btns = Array.from(document.querySelectorAll<HTMLElement>('nav [data-tab]')).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
     const i = btns.findIndex(b => b.dataset.tab === activeTab);
-    const next = i < 0 ? undefined : btns[i + (dx > 0 ? -1 : 1)]?.dataset.tab;
+    return i < 0 ? undefined : btns[i + (dx > 0 ? -1 : 1)]?.dataset.tab;
+  };
+  const swipeTabs = (dx: number) => {
+    const next = neighborTab(dx);
     if (next) goTab(next as Parameters<typeof goTab>[0]);
   };
+  const dragTo = (px: number, animate: boolean, opacity?: number) => {
+    const el = mainRef.current; if (!el) return;
+    el.style.transition = animate ? 'transform 200ms cubic-bezier(.2,.8,.2,1), opacity 200ms ease' : 'none';
+    el.style.transform = px === 0 && animate ? '' : `translate3d(${px}px,0,0)`;
+    el.style.opacity = opacity === undefined ? '' : String(opacity);
+  };
+  const dragClear = () => { const el = mainRef.current; if (el) { el.style.transition = ''; el.style.transform = ''; el.style.opacity = ''; el.style.willChange = ''; } };
+  // The page follows the finger (Instagram style). Let go past ~1/4 of the screen (or a quick flick) and the next tab slides in; otherwise it springs back.
+  useEffect(() => {
+    const el = mainRef.current; if (!el) return;
+    const move = (e: TouchEvent) => {
+      const s0 = swipeRef.current, d = dragRef.current;
+      if (!s0 || !d) return;
+      if (e.touches.length !== 1) { swipeRef.current = null; dragRef.current = null; if (d.locked) dragTo(0, true); return; }
+      const t = e.touches[0];
+      const dx = t.clientX - s0.x, dy = t.clientY - s0.y;
+      if (!d.locked) {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 0.8) { swipeRef.current = null; dragRef.current = null; return; } // vertical scroll wins
+        if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+        d.locked = true;
+        el.style.willChange = 'transform';
+      }
+      if (e.cancelable) e.preventDefault();
+      const now = Date.now();
+      if (now - d.lt > 0) d.vx = (t.clientX - d.lx) / (now - d.lt);
+      d.lx = t.clientX; d.lt = now; d.dx = dx;
+      const has = !!neighborTab(dx);
+      dragTo(has ? dx : dx * 0.22, false, has ? Math.max(0.55, 1 - Math.abs(dx) / (window.innerWidth * 1.6)) : undefined);
+    };
+    const cancel = () => { const d = dragRef.current; swipeRef.current = null; dragRef.current = null; if (d?.locked) dragTo(0, true); window.setTimeout(dragClear, 230); };
+    el.addEventListener('touchmove', move, { passive: false });
+    el.addEventListener('touchcancel', cancel);
+    return () => { el.removeEventListener('touchmove', move); el.removeEventListener('touchcancel', cancel); };
+  });
   const swipeEnd = (e: React.TouchEvent<HTMLElement>) => {
-    const s0 = swipeRef.current; swipeRef.current = null;
+    const s0 = swipeRef.current, d = dragRef.current; swipeRef.current = null; dragRef.current = null;
     if (!s0) return;
     const t = e.changedTouches[0];
     const dx = t.clientX - s0.x, dy = t.clientY - s0.y;
-    if (Math.abs(dx) < 90 || Math.abs(dx) < Math.abs(dy) * 2 || Date.now() - s0.t > 700) return;
-    swipeTabs(dx);
+    if (!d?.locked) return; // not a horizontal drag: nothing to do
+    const w = window.innerWidth;
+    const flick = Math.abs(d.vx) > 0.55 && Math.abs(dx) > 40;
+    const commit = !!neighborTab(dx) && Math.abs(dx) >= Math.abs(dy) && (Math.abs(dx) > w * 0.26 || flick);
+    if (!commit) { dragTo(0, true); window.setTimeout(dragClear, 230); return; }
+    const sign = dx > 0 ? 1 : -1;
+    dragTo(sign * w, true, 0.35);
+    window.setTimeout(() => {
+      swipeTabs(dx);
+      dragTo(-sign * w * 0.3, false, 0.5);
+      requestAnimationFrame(() => requestAnimationFrame(() => { dragTo(0, true); window.setTimeout(dragClear, 230); }));
+    }, 170);
   };
   useEffect(() => {
     const h = (e: Event) => swipeTabs((e as CustomEvent<number>).detail);
@@ -9091,7 +9141,7 @@ function AppInner() {
       )}
 
       {/* Main Content */}
-      <main onTouchStart={swipeStart} onTouchEnd={swipeEnd} className="kan-enter pt-16 pb-20 w-full min-h-[100dvh]">
+      <main ref={mainRef} onTouchStart={swipeStart} onTouchEnd={swipeEnd} className="kan-enter pt-16 pb-20 w-full min-h-[100dvh]">
         <InstallBanner />
         <>
           {viewedUserId && (
@@ -9113,8 +9163,9 @@ function AppInner() {
               />
             </motion.div>
           )}
-          {!viewedUserId && activeTab === 'feed' && (
-            <motion.div key="feed" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16, ease: 'easeOut' }}>
+          {/* Home stays mounted (like Videos / Profile): switching tabs and coming back leaves it exactly as it was. */}
+          {(
+            <motion.div key="feed" style={{ display: !viewedUserId && activeTab === 'feed' ? undefined : 'none' }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.16, ease: 'easeOut' }}>
               <Feed posts={posts} setPosts={setPosts} users={users} currentUser={currentUser} onOpenProfile={openProfile} frontier={feedFrontier} hasMore={feedHasMore} loading={feedLoading} newCount={newPostsCount} onRefresh={loadFeedFirst} onLoadMore={loadFeedMore} />
             </motion.div>
           )}

@@ -385,3 +385,36 @@ html[data-font='l'] { font-size: 18px; }
 #kix-offline.on { transform: none; }
 #kix-top { position: fixed; left: 14px; bottom: calc(env(safe-area-inset-bottom, 0px) + 92px); z-index: 45; width: 42px; height: 42px; border-radius: 50%; border: 0; display: flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, #7c3aed, #22b8d8); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); opacity: 0; transform: scale(0.8); pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; }
 #kix-top.on { opacity: 1; transform: none; pointer-events: auto; }
+
+
+/* ===== Round 2: bottom bar line, post spacing, calmer colours ===== */
+
+/* 1) No line above the bottom bar (the old rule forced a white 7% line + shadow). */
+.kix-bottom-nav, html[data-theme] .kix-bottom-nav { border-top: 0 !important; border-top-width: 0 !important; box-shadow: none !important; }
+html[data-theme='light'] .kix-bottom-nav { box-shadow: 0 -6px 18px rgba(15, 15, 30, 0.06) !important; }
+.kix-bottom-nav .kan-fab { box-shadow: 0 6px 18px rgba(99, 102, 241, 0.32); }
+
+/* 2) Every post is its own block (Instagram style): a soft card with a gap under it. */
+html .post-card {
+  background: var(--color-gray-900) !important;
+  border-radius: 22px !important;
+  margin: 0 8px 12px !important;
+  overflow: hidden;
+}
+html[data-theme='dark'] .post-card { background: #121217 !important; }
+html[data-theme='light'] .post-card { background: #ffffff !important; box-shadow: 0 1px 8px rgba(15, 15, 40, 0.06) !important; }
+
+/* 3) Calmer, eye-friendly colours in every theme (less neon, lower glow). */
+.kix-grad { background: linear-gradient(135deg, #6a5fd6, #4a86d6 62%, #3fa6c4) !important; }
+html[data-theme='kan'] { --kan-glow-a: rgba(124, 58, 237, 0.16); --kan-glow-b: rgba(6, 182, 212, 0.09); }
+html:not([data-theme='light']) [class~='bg-violet-600'] { background-color: #6a5fd4; }
+html:not([data-theme='light']) [class~='bg-violet-500'] { background-color: #7a70de; }
+html:not([data-theme='light']) [class~='text-cyan-300'], html:not([data-theme='light']) [class~='text-cyan-400'] { color: #7fd4e6; }
+html:not([data-theme='light']) [class*='from-violet-600/20'] { --tw-gradient-from: rgba(106, 95, 214, 0.16); }
+html:not([data-theme='light']) [class*='to-cyan-500/15'] { --tw-gradient-to: rgba(63, 166, 196, 0.10); }
+html:not([data-theme='light']) [class*='from-violet-700/60'] { --tw-gradient-from: rgba(84, 76, 170, 0.55); }
+html:not([data-theme='light']) [class*='to-cyan-600/50'] { --tw-gradient-to: rgba(48, 130, 160, 0.40); }
+html:not([data-theme='light']) .shadow-lg { --tw-shadow-color: rgba(76, 70, 150, 0.22); }
+
+/* 4) Tab swipe: the page follows the finger, so it must not fight the browser's own gestures. */
+main.kan-enter { touch-action: pan-y; }
