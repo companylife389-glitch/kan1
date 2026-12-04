@@ -12,7 +12,7 @@ import {
   Gamepad2, Palette, Play, Pause, Download, FileText, Smile, Film, Plus, Volume2, VolumeX, RefreshCw, PlayCircle, Sparkles, Copy, CheckCheck, Maximize, Minimize, Menu, ChevronsLeft, ChevronsRight, Bell, BellOff, LayoutGrid, Pencil, Music, Flag, MoreHorizontal, Bookmark as BookmarkIcon, ChevronDown, Repeat, PictureInPicture2, BarChart3, HelpCircle, Clock, AtSign, Type as TypeIcon, Wand2,
   AlertTriangle, Info, AlarmClock, Library, ThumbsUp, Pin,
   Phone as CallIcon, PhoneOff as HangUpIcon, MicOff,
-  VideoOff, Lock as LockIcon, SwitchCamera, ScreenShare, Minimize2, Maximize2, SkipBack, SkipForward,
+  VideoOff, Lock as LockIcon, SwitchCamera, ScreenShare, Minimize2, Maximize2, SkipBack, SkipForward, Languages, Gauge,
 } from 'lucide-react';
 import './kix-gradients.css';
 import { supabase, isConfigured } from './supabase';
@@ -160,7 +160,7 @@ Object.assign(EN, {
   "↪️ منشور مني": "↪️ A post from me", "🎤 رسالة صوتية": "🎤 Voice message", "🎥 فيديو": "🎥 Video", "🎬 ريل": "🎬 Reel", "🏷️ ملصق": "🏷️ Sticker", "💡 اقترح رد": "💡 Suggest a reply", "📎 ملف": "📎 File", "📝 لخّص الشات": "📝 Summarize chat", "📷 صورة": "📷 Photo", "📷 وسائط": "📷 Media", "🔍 المطلوب مني؟": "🔍 What's expected of me?",
   "أضف تعليقاً...": "Add a comment...", "متابعة": "Follow", "متابَع": "Following", "الصوت": "Sound", "كتم الصوت": "Mute", "تشغيل الصوت": "Unmute", "إيقاف مؤقت": "Pause", "تشغيل": "Play",
   "📚 المكتبة": "📚 Library", "⏱ شاهد لاحقاً": "⏱ Watch later", "👍 فيديوهات أعجبتني": "👍 Liked videos", "🕘 سجل المشاهدة": "🕘 Watch history", "قوائم التشغيل": "Playlists", "قائمة تشغيل جديدة": "New playlist", "إنشاء": "Create", "تشغيل الكل": "Play all", "حذف القائمة": "Delete playlist", "مسح السجل": "Clear history", "قائمة تشغيل": "Playlist", "حفظ في قائمة تشغيل": "Save to playlist", "اسم القائمة الجديدة": "New playlist name", "لسه مفيش فيديوهات هنا": "No videos here yet", "🔔 مشترك ✓": "🔔 Subscribed ✓", "إزالة من القائمة": "Remove from playlist",
-  "📍 موقع": "📍 Location", "📊 استطلاع": "📊 Poll", "موقع": "Location", "ملف": "File", "صورة / فيديو": "Photo / Video", "استطلاع": "Poll", "اسأل KIX": "Ask KIX", "العب": "Play", "📍 مشاركة موقع": "📍 Share location", "ابعت موقعي الحالي": "Send my current location", "اختار مكان من الخريطة": "Pick a place on the map", "أماكن محفوظة": "Saved places", "محفوظ": "Saved", "اتحفظ ✓": "Saved ✓", "اتشال من المحفوظات": "Removed from saved", "اتنسخ الرابط ✓": "Link copied ✓", "موقعي الحالي": "My current location", "عرض على الخريطة": "View on map", "حفظ الموقع": "Save location", "… عرض المزيد": "… See more",
+  "📍 موقع": "📍 Location", "موقع": "Location", "صورة / فيديو": "Photo / Video", "اسأل KIX": "Ask KIX", "العب": "Play", "📍 مشاركة موقع": "📍 Share location", "ابعت موقعي الحالي": "Send my current location", "اختار مكان من الخريطة": "Pick a place on the map", "أماكن محفوظة": "Saved places", "محفوظ": "Saved", "اتحفظ ✓": "Saved ✓", "اتشال من المحفوظات": "Removed from saved", "اتنسخ الرابط ✓": "Link copied ✓", "موقعي الحالي": "My current location", "عرض على الخريطة": "View on map", "حفظ الموقع": "Save location", "… عرض المزيد": "… See more",
 });
 const EN_RULES: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^منذ (\d+) د$/, m => `${m[1]}m ago`], [/^منذ (\d+) س$/, m => `${m[1]}h ago`], [/^منذ (\d+) ي$/, m => `${m[1]}d ago`], [/^منذ (\d+) يوم$/, m => `${m[1]}d ago`],
@@ -1437,6 +1437,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
             </button>
             <span className="text-[11px] tabular-nums text-white/80 mx-1">{fmtClock(cur)} / {fmtClock(dur)}</span>
             <div className="ml-auto flex items-center gap-1 relative">
+              <button onClick={e => { e.stopPropagation(); setSpeedMenu(true); }} className="p-1.5 rounded-full hover:bg-white/10" aria-label="الإعدادات"><Settings size={18} color="#fff" /></button>
               <button onClick={e => { e.stopPropagation(); changeSpeed(PLAYER_SPEEDS[(PLAYER_SPEEDS.indexOf(speed) + 1) % PLAYER_SPEEDS.length]); }} className="px-2 py-1 rounded-full hover:bg-white/10 text-xs font-semibold tabular-nums" aria-label="السرعة">
                 {speed}x
               </button>
@@ -1448,6 +1449,36 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
             </div>
           </div>
         </div>
+      </div>
+      {speedMenu && <PlayerSheet speed={speed} onSpeed={changeSpeed} onClose={() => setSpeedMenu(false)} />}
+    </div>
+  );
+}
+
+// Player settings sheet (YouTube-style rows). Speed is live; subtitles, audio, quality and skip are the design for now.
+function PlayerSheet({ speed, onSpeed, onClose }: { speed: number; onSpeed: (r: number) => void; onClose: () => void }) {
+  const [subs, setSubs] = useState('إيقاف');
+  const [audio, setAudio] = useState('الأصلي');
+  const [quality, setQuality] = useState('تلقائي');
+  const [skip, setSkip] = useState(10);
+  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
+    <div className="py-2.5">
+      <div className="text-[12px] text-white/60 font-semibold mb-1.5">{label}</div>
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar" data-noswipe>{children}</div>
+    </div>
+  );
+  const chip = (on: boolean, text: string, fn: () => void) => (
+    <button key={text} onClick={e => { e.stopPropagation(); fn(); }} className={`shrink-0 px-3.5 py-1.5 rounded-full text-[13px] font-semibold transition-colors ${on ? 'bg-white text-black' : 'bg-white/12 text-white'}`}>{text}</button>
+  );
+  return (
+    <div className="absolute inset-0 z-40 flex items-end bg-black/45" onClick={e => { e.stopPropagation(); onClose(); }} onPointerDown={e => e.stopPropagation()}>
+      <div dir="rtl" className="w-full max-h-[85%] overflow-y-auto no-scrollbar rounded-t-3xl bg-gray-900/95 backdrop-blur-xl ring-1 ring-white/10 px-4 pt-2 pb-4 kix-force-dark" onClick={e => e.stopPropagation()}>
+        <div className="flex justify-center pb-1"><span className="h-1 w-10 rounded-full bg-white/25" /></div>
+        <Row label="الترجمة">{['إيقاف', 'العربية', 'English'].map(x => chip(subs === x, x, () => setSubs(x)))}</Row>
+        <Row label="المقطع الصوتي">{['الأصلي', 'العربية', 'English'].map(x => chip(audio === x, x, () => setAudio(x)))}</Row>
+        <Row label="الجودة">{['تلقائي', '1080p', '720p', '480p', '360p'].map(x => chip(quality === x, x, () => setQuality(x)))}</Row>
+        <Row label="مدة التخطي">{[5, 10, 15, 30].map(x => chip(skip === x, `${x} ث`, () => setSkip(x)))}</Row>
+        <Row label="سرعة الفيديو">{PLAYER_SPEEDS.slice().sort((a, b) => a - b).map(x => chip(speed === x, `${x}x`, () => onSpeed(x)))}</Row>
       </div>
     </div>
   );
@@ -1833,7 +1864,7 @@ function takeFiles(e: React.ChangeEvent<HTMLInputElement>, hasPreview: boolean, 
 
 // ============ Themes ============
 type ThemeKey = 'kan' | 'light' | 'dark';
-const THEME_COLORS: Record<ThemeKey, string> = { kan: '#0b0b1a', light: '#f3f3f7', dark: '#000000' };
+const THEME_COLORS: Record<ThemeKey, string> = { kan: '#12122b', light: '#f3f3f7', dark: '#101015' };
 function getTheme(): ThemeKey {
   try {
     const t = localStorage.getItem('kan-theme');
@@ -4178,8 +4209,8 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                   {reactionGroups.size > 0 && (
                     <div className={`flex flex-wrap gap-1 mt-1 ${mine ? 'justify-end' : ''}`}>
                       {[...reactionGroups.entries()].map(([emoji, ids]) => (
-                        <button key={emoji} onClick={e => { e.stopPropagation(); void react(m, emoji); }} className={`px-2 py-0.5 rounded-full text-xs flex items-center gap-1 border ${ids.includes(currentUser.id) ? 'bg-violet-600/30 border-violet-500/50 text-white' : 'bg-gray-800 border-gray-700 text-gray-300'}`}>
-                          <span>{emoji}</span>{ids.length > 1 && <span>{ids.length}</span>}
+                        <button key={emoji} onClick={e => { e.stopPropagation(); void react(m, emoji); }} className={`px-2.5 py-1 rounded-full text-sm flex items-center gap-1.5 border ${ids.includes(currentUser.id) ? 'bg-violet-600/30 border-violet-500/50 text-white' : 'bg-gray-800 border-gray-700 text-gray-300'}`}>
+                          <span className="text-[22px] leading-none">{emoji}</span>{ids.length > 1 && <span>{ids.length}</span>}
                         </button>
                       ))}
                     </div>
@@ -7343,11 +7374,11 @@ function ReactionSheet({ current, onPick }: { current?: string; onPick: (emoji: 
     return () => window.clearTimeout(tm);
   }, [more]);
   return (
-    <div ref={ref} data-msg-ui dir={DIR} onClick={e => e.stopPropagation()} onPointerDown={e => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('input,textarea')) e.preventDefault(); }} onMouseDown={e => e.preventDefault()} onContextMenu={e => e.preventDefault()} className="kan-pop mt-1.5 w-[min(21rem,80vw)] rounded-3xl bg-gray-900/95 backdrop-blur-xl ring-1 ring-white/15 shadow-xl shadow-black/50 overflow-hidden">
+    <div ref={ref} data-msg-ui dir={DIR} onClick={e => e.stopPropagation()} onPointerDown={e => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('input,textarea')) e.preventDefault(); }} onMouseDown={e => e.preventDefault()} onContextMenu={e => e.preventDefault()} className="kan-pop mt-1.5 w-[min(24rem,92vw)] rounded-3xl bg-gray-900/95 backdrop-blur-xl ring-1 ring-white/15 shadow-xl shadow-black/50 overflow-hidden">
       <div className="flex items-center gap-1 p-1.5 overflow-x-auto no-scrollbar">
         <button onClick={() => setMore(m => !m)} aria-label="كل الإيموجي" className={`shrink-0 w-11 h-11 rounded-full flex items-center justify-center active:scale-90 transition-all ${more ? 'bg-white text-black rotate-45' : 'bg-white/12 text-white'}`}><Plus size={22} /></button>
         {QUICK_REACTIONS.map(e => (
-          <button key={e} onClick={() => onPick(e)} className={`shrink-0 w-11 h-11 text-[26px] rounded-full flex items-center justify-center active:scale-125 transition-transform ${current === e ? 'bg-violet-500/30 ring-1 ring-violet-300/60' : 'hover:bg-white/10'}`}>{e}</button>
+          <button key={e} onClick={() => onPick(e)} className={`shrink-0 w-12 h-12 text-[34px] leading-none rounded-full flex items-center justify-center active:scale-125 transition-transform ${current === e ? 'bg-violet-500/30 ring-1 ring-violet-300/60' : 'hover:bg-white/10'}`}>{e}</button>
         ))}
       </div>
       {more && <EmojiPicker docked gridH={180} onPick={onPick} onClose={() => setMore(false)} />}
@@ -7404,7 +7435,7 @@ function EmojiPicker({ onPick, onClose, docked = false, gridH, onSticker, startO
             <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-8 min-[420px]:grid-cols-10 sm:grid-cols-14 ${gridH ? '' : 'h-60'}` : 'grid-cols-8 max-h-52'}`}>
               {tab === 'recent' && items.length === 0 && <p className="col-span-full text-center text-gray-500 text-xs pt-6 leading-6">الإيموجي اللي بتستخدمها هتظهر هنا</p>}
               {items.map(e => (
-                <button key={e} onClick={() => pick(e)} className="h-9 text-2xl rounded-lg hover:bg-gray-800 active:scale-125 transition-transform">{e}</button>
+                <button key={e} onClick={() => pick(e)} className="h-12 text-[32px] leading-none rounded-lg hover:bg-gray-800 active:scale-125 transition-transform">{e}</button>
               ))}
             </div>
           )}
@@ -8695,9 +8726,10 @@ function AppInner() {
       setActiveTab(tab);
     });
   };
+  useEffect(() => { const h = () => goTab('settings'); window.addEventListener('kan-open-settings', h); return () => window.removeEventListener('kan-open-settings', h); }, []);
   // Opening any tab other than Home starts at its top (the page below it may have been scrolled).
   useEffect(() => {
-    if (activeTab === 'feed' || activeTab === 'messages') return;
+    if (activeTab === 'feed' || activeTab === 'messages' || activeTab === 'videos') return;
     const top = () => window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     top();
     const raf = requestAnimationFrame(top);
@@ -8782,8 +8814,9 @@ function AppInner() {
   const prevTabRef = useRef<string>(activeTab as string);
   const poppingTab = useRef(false);
   const feedY = useRef(0);
+  const videosY = useRef(0);
   useEffect(() => {
-    const onScroll = () => { if (activeTab === 'feed') feedY.current = window.scrollY; };
+    const onScroll = () => { if (activeTab === 'feed') feedY.current = window.scrollY; else if (activeTab === 'videos') videosY.current = window.scrollY; };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
   }, [activeTab]);
@@ -8793,8 +8826,8 @@ function AppInner() {
       if (tabHist.current.length > 30) tabHist.current.shift();
       poppingTab.current = false;
       prevTabRef.current = activeTab as string;
-      if (activeTab === 'feed' && feedY.current > 0) {
-        const y = feedY.current;
+      if ((activeTab === 'feed' || activeTab === 'videos') && (activeTab === 'videos' || feedY.current > 0)) {
+        const y = activeTab === 'videos' ? videosY.current : feedY.current;
         const put = () => { if (Math.abs(window.scrollY - y) > 2) window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior }); };
         requestAnimationFrame(() => requestAnimationFrame(put));
         [60, 160, 320, 600].forEach(ms => window.setTimeout(put, ms)); // the feed may still be laying out: retry until it reaches the saved spot
@@ -9189,11 +9222,11 @@ function AppInner() {
                   key={tab}
                   data-tab={tab}
                   onClick={() => (tab === 'feed' ? onHomeTap() : tab !== 'reels' && activeTab === tab && !viewedUserId ? onTabRepeat(tab) : goTab(tab))}
-                  className={`relative flex-1 min-w-0 flex flex-col items-center gap-0.5 px-0.5 py-2 rounded-2xl transition-[transform,color] duration-150 active:scale-95 ${active ? 'text-white' : 'text-gray-300 hover:text-white'}`}
+                  className={`relative flex-1 min-w-0 flex flex-col items-center gap-0.5 px-0.5 py-1.5 mx-0.5 rounded-2xl transition-[transform,color,background-color] duration-200 ease-out active:scale-95 ${active ? 'text-white bg-white/[0.08]' : 'text-gray-400 hover:text-white'}`}
                 >
                   <Icon key={tab === 'feed' ? `hb${homeBounce}` : undefined} size={tab === 'reels' ? 31 : 24} strokeWidth={active ? 2.4 : 2} className={`${active ? 'text-cyan-300' : ''} ${tab === 'feed' && homeRefreshing ? 'kan-home-spin' : tab === 'feed' && homeBounce > 0 ? 'kan-home-pop' : ''}`} />
-                  <span className={`text-[12px] leading-tight max-w-full ${active ? "font-bold text-white" : "font-semibold"}`}>{label}</span>
-                  <span className={`h-0.5 w-5 rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-[opacity,transform] duration-200 origin-center ${active ? 'opacity-100 scale-x-100' : 'opacity-0 scale-x-50'}`} />
+                  <span className={`text-[11.5px] leading-tight max-w-full transition-colors duration-200 ${active ? "font-bold text-white" : "font-medium"}`}>{label}</span>
+                  <span className={`h-[3px] w-4 rounded-full bg-gradient-to-r from-violet-400 to-cyan-300 transition-[opacity,transform] duration-300 ease-out origin-center ${active ? 'opacity-100 scale-x-100' : 'opacity-0 scale-x-50'}`} />
                 </button>
               );
             };
@@ -10878,13 +10911,13 @@ function ReelItem({ post, author, users, setUsers, currentUser, muted, onToggleM
       {boost && <div className="absolute top-[max(4rem,calc(env(safe-area-inset-top)+3.25rem))] inset-x-0 flex justify-center pointer-events-none z-30"><span className="px-3 py-1 rounded-full bg-black/60 backdrop-blur text-white text-sm font-bold">2x</span></div>}
       {paused && !failed && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center pointer-events-none">
-          <span className="w-16 h-16 rounded-full bg-white/25 backdrop-blur-md ring-1 ring-white/40 shadow-2xl flex items-center justify-center text-white">
-            <Pause size={26} fill="white" strokeWidth={0} />
+          <span className="w-11 h-11 rounded-full bg-black/35 backdrop-blur-md ring-1 ring-white/30 shadow-xl flex items-center justify-center text-white">
+            <Pause size={18} fill="white" strokeWidth={0} />
           </span>
           <button onClick={e => { e.stopPropagation(); onToggleMute(); }} onPointerDown={stop}
-            className="mt-4 w-10 h-10 rounded-full bg-black/55 backdrop-blur ring-1 ring-white/20 text-white flex items-center justify-center pointer-events-auto active:scale-90"
+            className="mt-3 w-8 h-8 rounded-full bg-black/45 backdrop-blur ring-1 ring-white/15 text-white flex items-center justify-center pointer-events-auto active:scale-90"
             aria-label={muted ? t('تشغيل الصوت') : t('كتم الصوت')}>
-            {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+            {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
         </div>
       )}
@@ -10934,15 +10967,15 @@ function ReelItem({ post, author, users, setUsers, currentUser, muted, onToggleM
 
       {/* Bottom bar: thin line while playing, full seek bar while paused */}
       <div dir="ltr" className={`absolute inset-x-0 bottom-0 z-30 px-3 pb-[max(0.35rem,env(safe-area-inset-bottom))] ${paused ? '' : 'hidden'}`} onClick={stop} onPointerDown={stop}>
-        {paused && <div className="flex justify-between text-[11px] text-white/80 font-medium mb-0.5 px-0.5"><span>{fmt(prog * dur)}</span><span>{fmt(dur)}</span></div>}
-        <div ref={barRef} data-noswipe className={`relative flex items-center touch-none h-6 cursor-pointer`}
+        {paused && <div className="flex justify-between text-[10px] text-white/75 font-medium mb-0 px-0.5"><span>{fmt(prog * dur)}</span><span>{fmt(dur)}</span></div>}
+        <div ref={barRef} data-noswipe className={`relative flex items-center touch-none h-4 cursor-pointer`}
           onPointerDown={e => { (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId); setScrub(true); seekTo(e.clientX); }}
           onPointerMove={e => { if (scrub) seekTo(e.clientX); }}
           onPointerUp={() => setScrub(false)} onPointerCancel={() => setScrub(false)}>
-          <div className={`w-full rounded-full bg-white/30 overflow-hidden ${scrub ? 'h-2' : paused ? 'h-1.5' : 'h-1'} transition-all`}>
+          <div className={`w-full rounded-full bg-white/30 overflow-hidden ${scrub ? 'h-1.5' : paused ? 'h-[3px]' : 'h-[2px]'} transition-all`}>
             <div className="h-full bg-white" style={{ width: `${prog * 100}%` }} />
           </div>
-          {(paused || scrub) && <div className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-white shadow ${scrub ? 'w-4 h-4' : 'w-3 h-3'}`} style={{ left: `${prog * 100}%` }} />}
+          {(paused || scrub) && <div className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-white shadow ${scrub ? 'w-3 h-3' : 'w-2 h-2'}`} style={{ left: `${prog * 100}%` }} />}
         </div>
       </div>
       {shareOpen && <ShareSheet post={post} author={author} users={users} currentUser={currentUser} onClose={() => setShareOpen(false)} />}
@@ -11119,7 +11152,7 @@ function ReelsTab({ posts, setPosts, users, setUsers, currentUser, onOpenProfile
   onCreate: () => void;
   onLoadPage: (opts: FetchPostsOptions) => Promise<Post[]>;
 }) {
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(() => { try { return localStorage.getItem('kix-reels-sound') !== '1'; } catch { return true; } });
   const autoNext = true;
   const [commentsFor, setCommentsFor] = useState<string | null>(null);
   const swReel = useRef<{ x: number; y: number; t: number } | null>(null);
@@ -11239,7 +11272,7 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
   const resume = (() => { try { return Number(localStorage.getItem(`kan-pos:${(post.media?.url ?? '').split('?')[0].slice(-120)}`)) || 0; } catch { return 0; } })();
   return (
     <div onClick={onOpen} role="button" className="text-right group block w-full cursor-pointer">
-      <div className="relative aspect-video rounded-xl overflow-hidden bg-gray-900">
+      <div className="relative aspect-video max-[559px]:-mx-4 max-[559px]:rounded-none rounded-xl overflow-hidden bg-gray-900">
         <VideoThumb post={post} />
         {resume > 0 && <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[11px] text-white">▶ {fmtClock(resume)}</span>}
         <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-hover:bg-black/25 transition-colors">
@@ -11251,10 +11284,10 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
           <BookmarkIcon size={15} color="#fff" fill={saved ? '#fff' : 'none'} />
         </button>
       </div>
-      <div className="flex gap-2.5 mt-2">
+      <div className="flex gap-2.5 mt-2.5 max-[559px]:px-0.5">
         <button onClick={e => { e.stopPropagation(); onChannel(); }} aria-label="القناة"><Avatar userId={author.id} src={author.avatar} name={author.displayName} size="sm" /></button>
         <div className="min-w-0 flex-1">
-          <div className="text-white font-semibold text-sm leading-snug line-clamp-2">{post.title || post.text || 'فيديو'}</div>
+          <div className="text-white font-bold text-[15px] leading-snug line-clamp-2">{post.title || post.text || 'فيديو'}</div>
           <button onClick={e => { e.stopPropagation(); onChannel(); }} className="text-xs text-gray-400 mt-0.5 hover:text-white truncate max-w-full block">{author.displayName} · {subs} مشترك</button>
           <div className="text-xs text-gray-500">{post.likes.length} إعجاب · {formatTime(post.timestamp)}</div>
         </div>
@@ -14463,13 +14496,55 @@ function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File
   );
 }
 
+// Video options shown while publishing: three bars (subtitles / audio / quality, skip time, speed). Design for now; nothing here is sent yet.
+function VideoPublishSettings({ descLen }: { descLen: number }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [subs, setSubs] = useState('إيقاف');
+  const [audio, setAudio] = useState('الأصلي');
+  const [quality, setQuality] = useState('تلقائي');
+  const [skip, setSkip] = useState(10);
+  const [speed, setSpeed] = useState(1);
+  const chip = (on: boolean, text: string, fn: () => void) => (
+    <button key={text} type="button" onClick={fn} className={`shrink-0 px-3.5 py-1.5 rounded-full text-[13px] font-semibold transition-colors ${on ? 'kix-grad text-white' : 'bg-white/10 text-gray-200'}`}>{text}</button>
+  );
+  const group = (label: string, items: string[], cur: string, set: (v: string) => void) => (
+    <div className="mb-3 last:mb-0"><div className="text-xs text-gray-400 font-semibold mb-1.5">{label}</div><div className="flex gap-1.5 overflow-x-auto no-scrollbar" data-noswipe>{items.map(x => chip(cur === x, x, () => set(x)))}</div></div>
+  );
+  const bars: { Icon: React.ElementType; title: string; hint: string; body: React.ReactNode }[] = [
+    { Icon: Languages, title: 'الترجمة والصوت والجودة', hint: `${subs} · ${audio} · ${quality}`, body: (<>
+      {group('الترجمة', ['إيقاف', 'العربية', 'English'], subs, setSubs)}
+      {group('المقطع الصوتي', ['الأصلي', 'العربية', 'English'], audio, setAudio)}
+      {group('الجودة', ['تلقائي', '1080p', '720p', '480p', '360p'], quality, setQuality)}
+    </>) },
+    { Icon: SkipForward, title: 'مدة التخطي', hint: `${skip} ثواني`, body: group('عند الضغط المزدوج', ['5', '10', '15', '30'], String(skip), v => setSkip(Number(v))) },
+    { Icon: Gauge, title: 'سرعة الفيديو', hint: `${speed}x`, body: group('السرعة الافتراضية', ['0.5', '0.75', '1', '1.25', '1.5', '2'], String(speed), v => setSpeed(Number(v))) },
+  ];
+  return (
+    <div className="mb-3">
+      <div className="flex items-center justify-between px-1 mb-2"><span className="text-sm font-bold text-white">وصف وإعدادات الفيديو</span><span className="text-[11px] text-gray-500 tabular-nums">{descLen} حرف</span></div>
+      <div className="rounded-2xl bg-white/[0.05] ring-1 ring-white/10 overflow-hidden divide-y divide-white/10">
+        {bars.map((b, i) => (
+          <div key={b.title}>
+            <button type="button" onClick={() => setOpen(o => (o === i ? null : i))} className="w-full flex items-center gap-3 px-4 py-3 text-start active:bg-white/5">
+              <span className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center text-cyan-300 shrink-0"><b.Icon size={18} /></span>
+              <span className="min-w-0 flex-1"><span className="block text-[14px] font-bold text-white">{b.title}</span><span className="block text-xs text-gray-400 truncate">{b.hint}</span></span>
+              <ChevronDown size={18} className={`text-gray-400 transition-transform duration-200 ${open === i ? 'rotate-180' : ''}`} />
+            </button>
+            {open === i && <div className="px-4 pb-4 pt-1">{b.body}</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 function CreatePost({ currentUser, setPosts, users = [] }: {
   users?: User[];
   currentUser: User;
   setPosts: React.Dispatch<React.SetStateAction<Post[]>>;
   setActiveTab: (tab: 'feed' | 'reels' | 'videos' | 'search' | 'create' | 'profile' | 'settings' | 'messages') => void;
 }) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => { try { return localStorage.getItem('kix-draft-text') ?? ''; } catch { return ''; } });
+  useEffect(() => { try { if (text) localStorage.setItem('kix-draft-text', text); else localStorage.removeItem('kix-draft-text'); } catch { /* storage blocked */ } }, [text]);
   const [loc, setLoc] = useState<GeoLoc | null>(null);
   const [locOpen, setLocOpen] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -14787,6 +14862,7 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
             )}
           </div>
         </div>
+        {kind === 'video' && <VideoPublishSettings descLen={text.length} />}
         {loc && !media && locChip}
         {locOpen && <LocationPicker onClose={() => setLocOpen(false)} onPick={l => { setLoc(l); setLocOpen(false); }} />}
         {media && (
@@ -15178,25 +15254,39 @@ function ProfileTab({ currentUser, users, posts, setPosts, onOpenProfile, onLoad
 
   return (
     <div className="px-4 py-4">
-      <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6 mb-4">
-        <div className="flex items-start gap-4">
-          <ProfileStoryAvatar user={currentUser} currentUser={currentUser} users={users} />
-          <div className="flex-1">
-            <h2 className="text-xl font-bold text-white">{currentUser.displayName}</h2>
-            <p className="text-gray-500 text-sm">@{currentUser.username}</p>
-            {currentUser.bio && <p className="text-gray-300 mt-2 text-sm">{currentUser.bio}</p>}
-            <div className="flex items-center gap-4 mt-2 text-sm text-gray-500">
-              {currentUser.location && <span className="flex items-center gap-1"><MapPin size={14} />{currentUser.location}</span>}
-              {currentUser.website && <span className="flex items-center gap-1 text-cyan-400"><LinkIcon size={14} />{currentUser.website}</span>}
-            </div>
-          </div>
+      <div className="kix-prof rounded-3xl overflow-hidden mb-4 ring-1 ring-white/10 bg-gray-900/80 shadow-[0_12px_40px_-12px_rgba(76,29,149,0.45)]">
+        <div className="relative h-36 min-[400px]:h-44 bg-gradient-to-br from-violet-700/60 via-indigo-700/40 to-cyan-600/50 overflow-hidden">
+          {currentUser.cover && (
+            <>
+              <img aria-hidden decoding="async" src={currentUser.cover} alt="" className="absolute inset-0 w-full h-full object-cover scale-125 blur-2xl opacity-70" />
+              <img decoding="async" src={currentUser.cover} alt="" className="relative w-full h-full object-contain" />
+            </>
+          )}
+          <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-gray-900/90 to-transparent pointer-events-none" />
         </div>
-        <div className="flex items-center gap-6 mt-4 pt-4 border-t border-gray-800">
-          <div className="text-center"><div className="text-lg font-bold text-white">{myPosts.length}</div><div className="text-xs text-gray-500">منشور</div></div>
-          <button onClick={() => setListModal({ title: 'المتابِعون', ids: currentUser.followers })} className="text-center hover:opacity-80"><div className="text-lg font-bold text-white">{currentUser.followers.length}</div><div className="text-xs text-gray-500">متابِع</div></button>
-          <button onClick={() => setListModal({ title: 'يتابع', ids: currentUser.following })} className="text-center hover:opacity-80"><div className="text-lg font-bold text-white">{currentUser.following.length}</div><div className="text-xs text-gray-500">متابَع</div></button>
-          <div className="mr-auto text-xs text-gray-500 flex items-center gap-1">
-            <Calendar size={14} />
+        <div className="px-5 pb-5 -mt-12 relative">
+          <div className="flex items-end justify-between gap-3">
+            <div className="rounded-full p-1 bg-gray-900 shrink-0"><ProfileStoryAvatar user={currentUser} currentUser={currentUser} users={users} /></div>
+            <button onClick={() => window.dispatchEvent(new Event('kan-open-settings'))} className="kix-grad text-white rounded-full px-4 py-2 text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-violet-900/40 active:scale-95 transition-transform"><Pencil size={15} />تعديل الملف</button>
+          </div>
+          <h2 className="mt-3 text-xl font-extrabold text-white leading-tight">{currentUser.displayName}</h2>
+          <p className="text-gray-400 text-sm" dir="ltr" style={{ textAlign: 'start' }}>@{currentUser.username}</p>
+          {currentUser.bio
+            ? <p className="text-gray-200 mt-3 text-[15px] leading-relaxed whitespace-pre-wrap">{currentUser.bio}</p>
+            : <button onClick={() => window.dispatchEvent(new Event('kan-open-settings'))} className="mt-3 text-sm text-cyan-300/90 hover:text-cyan-200">+ أضف نبذة عنك</button>}
+          {(currentUser.location || currentUser.website) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-3 text-sm text-gray-400">
+              {currentUser.location && <span className="flex items-center gap-1.5"><MapPin size={14} />{currentUser.location}</span>}
+              {currentUser.website && <span className="flex items-center gap-1.5 text-cyan-300"><LinkIcon size={14} />{currentUser.website}</span>}
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-2 mt-4">
+            <div className="rounded-2xl bg-white/[0.06] py-3 text-center"><div className="text-lg font-extrabold text-white tabular-nums">{myPosts.length}</div><div className="text-xs text-gray-400">منشور</div></div>
+            <button onClick={() => setListModal({ title: 'المتابِعون', ids: currentUser.followers })} className="rounded-2xl bg-white/[0.06] py-3 text-center active:bg-white/10 transition-colors"><div className="text-lg font-extrabold text-white tabular-nums">{currentUser.followers.length}</div><div className="text-xs text-gray-400">متابِع</div></button>
+            <button onClick={() => setListModal({ title: 'يتابع', ids: currentUser.following })} className="rounded-2xl bg-white/[0.06] py-3 text-center active:bg-white/10 transition-colors"><div className="text-lg font-extrabold text-white tabular-nums">{currentUser.following.length}</div><div className="text-xs text-gray-400">متابَع</div></button>
+          </div>
+          <div className="mt-3 text-xs text-gray-500 flex items-center gap-1.5">
+            <Calendar size={13} />
             انضم {new Date(currentUser.joinDate).toLocaleDateString('ar-EG', { year: 'numeric', month: 'long' })}
           </div>
         </div>
@@ -16251,9 +16341,12 @@ function DrawStudio({ onClose }: { onClose: () => void }) {
     e.preventDefault();
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
     pts.current.set(e.pointerId, pos(e));
-    if (holder.current === null && e.pointerType === 'touch' && drawer.current !== null) { holder.current = drawer.current; drawer.current = e.pointerId; setHolding(true); snap(); pts.current.set(e.pointerId, pos(e)); return; }
-    if (holder.current !== null) { drawer.current = e.pointerId; snap(); return; }
-    drawer.current = e.pointerId; snap();
+    if (e.pointerType === 'touch') {
+      if (holder.current === null) { holder.current = e.pointerId; setHolding(true); return; } // the first finger only holds the screen
+      if (drawer.current === null) { drawer.current = e.pointerId; snap(); pts.current.set(e.pointerId, pos(e)); }
+      return;
+    }
+    drawer.current = e.pointerId; snap(); // mouse / pen draws directly
   };
   const move = (e: React.PointerEvent) => {
     if (e.pointerId !== drawer.current) return;
@@ -16267,7 +16360,7 @@ function DrawStudio({ onClose }: { onClose: () => void }) {
   };
   const up = (e: React.PointerEvent) => {
     pts.current.delete(e.pointerId);
-    if (e.pointerId === holder.current) { holder.current = null; setHolding(false); }
+    if (e.pointerId === holder.current) { holder.current = null; drawer.current = null; setHolding(false); } // lifting the holding finger stops drawing too
     if (e.pointerId === drawer.current) drawer.current = null;
     if (pts.current.size === 0) { holder.current = null; drawer.current = null; setHolding(false); }
   };
@@ -16318,6 +16411,53 @@ function DrawEntry() {
   );
 }
 
+function ExtraSettings() {
+  const get = (k: string, d = '0') => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+  const [noReels, setNoReels] = useState(get('kix-no-reels') === '1');
+  const [reduce, setReduce] = useState(get('kix-reduce-motion') === '1');
+  const [haptics, setHaptics] = useState(get('kix-haptics', '1') !== '0');
+  const [font, setFont] = useState(get('kix-font', 'm'));
+  const put = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } };
+  const de = document.documentElement;
+  const Row = ({ title, sub, on, fn }: { title: string; sub: string; on: boolean; fn: () => void }) => (
+    <div className="flex items-center justify-between gap-4 py-3">
+      <div className="min-w-0"><div className="text-white font-bold text-[15px]">{title}</div><div className="text-xs text-gray-400 mt-0.5">{sub}</div></div>
+      <button role="switch" aria-checked={on} onClick={fn} className={`relative shrink-0 w-12 h-7 rounded-full transition-colors duration-200 ${on ? 'bg-gradient-to-r from-violet-500 to-cyan-400' : 'bg-white/15'}`}>
+        <span className="absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-all duration-200" style={{ insetInlineStart: on ? '1.4rem' : '0.125rem' }} />
+      </button>
+    </div>
+  );
+  return (
+    <div className="bg-gray-900 border border-gray-800 rounded-2xl px-5 py-2 mb-4 divide-y divide-white/10">
+      <Row title="إخفاء الريلز" sub="يشيل تاب الريلز من الشريط السفلي" on={noReels} fn={() => { const n = !noReels; setNoReels(n); put('kix-no-reels', n ? '1' : '0'); if (n) de.setAttribute('data-no-reels', '1'); else de.removeAttribute('data-no-reels'); }} />
+      <Row title="اهتزاز خفيف عند اللمس" sub="إحساس بالضغط على الأزرار" on={haptics} fn={() => { const n = !haptics; setHaptics(n); put('kix-haptics', n ? '1' : '0'); }} />
+      <Row title="تقليل الحركة" sub="أنيميشن أخف وبطارية أقل" on={reduce} fn={() => { const n = !reduce; setReduce(n); put('kix-reduce-motion', n ? '1' : '0'); if (n) de.setAttribute('data-reduce-motion', '1'); else de.removeAttribute('data-reduce-motion'); }} />
+      <div className="py-3">
+        <div className="text-white font-bold text-[15px] mb-2">حجم الخط</div>
+        <div className="flex gap-2">
+          {[{ k: 's', l: 'صغير' }, { k: 'm', l: 'عادي' }, { k: 'l', l: 'كبير' }].map(o => (
+            <button key={o.k} onClick={() => { setFont(o.k); put('kix-font', o.k); if (o.k === 'm') de.removeAttribute('data-font'); else de.setAttribute('data-font', o.k); }} className={`flex-1 py-2 rounded-xl text-sm font-semibold transition-colors ${font === o.k ? 'kix-grad text-white' : 'bg-white/10 text-gray-300'}`}>{o.l}</button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+function ReelsSoundSetting() {
+  const [on, setOn] = useState(() => { try { return localStorage.getItem('kix-reels-sound') === '1'; } catch { return false; } });
+  const flip = () => { const n = !on; setOn(n); try { localStorage.setItem('kix-reels-sound', n ? '1' : '0'); } catch { /* storage blocked */ } };
+  return (
+    <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 mb-4 flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <div className="text-white font-bold text-[15px]">الصوت في الريلز</div>
+        <div className="text-xs text-gray-400 mt-0.5">يفتح الريل والصوت شغال على طول</div>
+      </div>
+      <button role="switch" aria-checked={on} onClick={flip} className={`relative shrink-0 w-12 h-7 rounded-full transition-colors duration-200 ${on ? 'bg-gradient-to-r from-violet-500 to-cyan-400' : 'bg-white/15'}`}>
+        <span className="absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-all duration-200" style={{ insetInlineStart: on ? '1.4rem' : '0.125rem' }} />
+      </button>
+    </div>
+  );
+}
 function SettingsTab({ currentUser, setUsers }: {
   currentUser: User;
   setUsers: React.Dispatch<React.SetStateAction<User[]>>;
@@ -16414,6 +16554,8 @@ function SettingsTab({ currentUser, setUsers }: {
           ))}
         </div>
       </div>
+      <ReelsSoundSetting />
+      <ExtraSettings />
       <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-4">
         {/* Avatar Upload */}
         <div>
@@ -19880,9 +20022,9 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                           key={emoji}
                           style={{ animation: 'kanReactChip .2s ease-out' }}
                           onClick={() => { void setReaction(msg, emoji); }}
-                          className={`px-2 py-0.5 rounded-full text-xs flex items-center gap-1 border ${ids.includes(currentUser.id) ? 'bg-violet-600/30 border-violet-500/50 text-white' : 'bg-gray-800 border-gray-700 text-gray-300'}`}
+                          className={`px-2.5 py-1 rounded-full text-sm flex items-center gap-1.5 border ${ids.includes(currentUser.id) ? 'bg-violet-600/30 border-violet-500/50 text-white' : 'bg-gray-800 border-gray-700 text-gray-300'}`}
                         >
-                          <span>{emoji}</span>
+                          <span className="text-[22px] leading-none">{emoji}</span>
                           {ids.length > 1 && <span>{ids.length}</span>}
                         </button>
                       ))}

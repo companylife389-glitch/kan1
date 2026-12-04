@@ -68,12 +68,74 @@
         };
         document.addEventListener('pointerdown', hold, true);
         document.addEventListener('mousedown', hold, true);
+        // The keyboard stays open when tapping anywhere that is not a text field. It closes only when a picture / video / full-screen layer opens, or on the phone's back button.
+        document.addEventListener('mousedown', function (e) {
+          var a = document.activeElement;
+          if (!isText(a)) return;
+          var t = e.target;
+          if (t && t.closest && t.closest('input,textarea,select,[contenteditable="true"],label,video,img,canvas,[data-close-kb]')) return;
+          e.preventDefault();
+        }, true);
+        var drop = function () { var a = document.activeElement; if (isText(a)) a.blur(); };
+        window.addEventListener('popstate', drop);
+        new MutationObserver(function (ms) {
+          ms.forEach(function (m) { m.addedNodes.forEach(function (n) {
+            if (n.nodeType === 1 && n.classList && n.classList.contains('fixed') && n.classList.contains('inset-0') && !n.contains(document.activeElement)) drop();
+          }); });
+        }).observe(document.body, { childList: true, subtree: true });
+        // No autofill / password-manager strip above the keyboard on message and search boxes.
+        var noAuto = function (n) {
+          if (!n || n.nodeType !== 1) return;
+          var list = n.matches && n.matches('input,textarea') ? [n] : [];
+          if (n.querySelectorAll) list = list.concat([].slice.call(n.querySelectorAll('input,textarea')));
+          list.forEach(function (f) {
+            var ty = (f.getAttribute('type') || 'text').toLowerCase();
+            if (/^(password|email|tel|number|file|checkbox|radio|range|color|hidden)$/.test(ty)) return;
+            f.setAttribute('autocomplete', 'off'); f.setAttribute('autocorrect', 'off'); f.setAttribute('autocapitalize', 'off');
+            f.setAttribute('data-lpignore', 'true'); f.setAttribute('data-form-type', 'other'); f.setAttribute('data-1p-ignore', 'true');
+          });
+        };
+        noAuto(document.documentElement);
+        new MutationObserver(function (ms) { ms.forEach(function (m) { m.addedNodes.forEach(noAuto); }); }).observe(document.documentElement, { childList: true, subtree: true });
         document.addEventListener('focusin', function (e) { if (isText(e.target)) kbEl = e.target; }, true);
         document.addEventListener('focusout', function (e) {
           if (e.target !== kbEl || e.relatedTarget || Date.now() > kbUntil) return;
           var el = kbEl;
           window.setTimeout(function () { if (!document.activeElement || document.activeElement === document.body) { try { el.focus({ preventScroll: true }); } catch (x) {} } }, 0);
         }, true);
+      })();
+    </script>
+    <script>
+      // Extras: saved personal settings, offline banner, back-to-top button, light haptics, lazy images.
+      (function () {
+        var de = document.documentElement;
+        var get = function (k, d) { try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } };
+        if (get('kix-no-reels', '0') === '1') de.setAttribute('data-no-reels', '1');
+        if (get('kix-reduce-motion', '0') === '1') de.setAttribute('data-reduce-motion', '1');
+        var f = get('kix-font', 'm'); if (f === 's' || f === 'l') de.setAttribute('data-font', f);
+        window.addEventListener('DOMContentLoaded', function () {
+          var off = document.createElement('div'); off.id = 'kix-offline'; off.textContent = 'لا يوجد اتصال بالإنترنت'; document.body.appendChild(off);
+          var sync = function () { off.className = navigator.onLine === false ? 'on' : ''; };
+          window.addEventListener('online', sync); window.addEventListener('offline', sync); sync();
+          var top = document.createElement('button'); top.id = 'kix-top'; top.setAttribute('aria-label', 'أعلى الصفحة'); top.setAttribute('data-kb-keep', '1');
+          top.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+          top.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
+          document.body.appendChild(top);
+          var ticking = false;
+          window.addEventListener('scroll', function () {
+            if (ticking) return; ticking = true;
+            requestAnimationFrame(function () { top.className = window.scrollY > 1600 ? 'on' : ''; ticking = false; });
+          }, { passive: true });
+        });
+        document.addEventListener('pointerdown', function (e) {
+          if (get('kix-haptics', '1') === '0' || e.pointerType !== 'touch' || !navigator.vibrate) return;
+          var t = e.target; if (t && t.closest && t.closest('button,[role="button"],a')) { try { navigator.vibrate(6); } catch (x) {} }
+        }, { passive: true, capture: true });
+        new MutationObserver(function (ms) { ms.forEach(function (m) { m.addedNodes.forEach(function (n) {
+          if (n.nodeType !== 1) return;
+          var imgs = n.tagName === 'IMG' ? [n] : (n.querySelectorAll ? [].slice.call(n.querySelectorAll('img')) : []);
+          imgs.forEach(function (i) { if (!i.hasAttribute('loading')) i.setAttribute('loading', 'lazy'); });
+        }); }); }).observe(document.documentElement, { childList: true, subtree: true });
       })();
     </script>
     <script type="module" src="/main.tsx"></script>
