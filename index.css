@@ -543,3 +543,65 @@ html[data-theme='coral'] .post-card { background: #261a20 !important; }
 html[data-theme='coral'] .kan-gradient-text { background: linear-gradient(90deg, #ffb0a5, #ffc48a); -webkit-background-clip: text; background-clip: text; color: transparent; }
 html[data-theme='coral'] .kan-chip-on { background: #ff7a6b38; color: #fff; }
 
+
+/* ================= Round 4: themes that really recolour the whole app ================= */
+:root { --kix-bm: linear-gradient(90deg, var(--color-violet-600), var(--color-violet-500)); --kix-bm1: var(--color-violet-600); --kix-bt: var(--color-gray-800); }
+/* chat bubbles follow the theme */
+html .kix-b-mine { background: var(--kix-bm) !important; color: #ffffff; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.22); }
+html .kix-b-their { background: var(--kix-bt) !important; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16); }
+html[data-bubble='solid'] .kix-b-mine, [data-bubble='solid'] .kix-b-mine { background: var(--kix-bm1) !important; box-shadow: none; }
+html[data-bubble='solid'] .kix-b-their, [data-bubble='solid'] .kix-b-their { box-shadow: none; }
+html[data-bubble='soft'] .kix-b-mine, html[data-bubble='soft'] .kix-b-their, [data-bubble='soft'] .kix-b-mine, [data-bubble='soft'] .kix-b-their { border-radius: 22px !important; }
+/* settings icons are always white on the accent tile */
+.kix-grad svg { color: #ffffff; stroke: #ffffff; }
+html[data-theme='ocean'] { --kix-tab-bg: #0d1a24; --color-gray-600: #325a73; --color-violet-300: #abd7ed; --color-violet-400: #79bee2; --color-violet-500: #4aa8d8; --color-violet-600: #2c97cd; --color-violet-700: #247ba7; --color-cyan-300: #b3efe8; --color-cyan-400: #80e5d8; --color-cyan-500: #2dd4bf; --color-cyan-600: #25b5a3; --kix-bm: linear-gradient(135deg, #1f6f9e, #168a86); --kix-bm1: #1f6f9e; --kix-bt: #1b3140; }
+html[data-theme='forest'] { --kix-tab-bg: #0f1a15; --color-gray-600: #375d4a; --color-violet-300: #b9dfcf; --color-violet-400: #8fccb2; --color-violet-500: #4fae86; --color-violet-600: #449673; --color-violet-700: #377a5e; --color-cyan-300: #daf5ad; --color-cyan-400: #c1ee77; --color-cyan-500: #a3e635; --color-cyan-600: #8fd61a; --kix-bm: linear-gradient(135deg, #2a7a5a, #4a8a22); --kix-bm1: #2a7a5a; --kix-bt: #1e3429; }
+html[data-theme='sunset'] { --kix-tab-bg: #1b1416; --color-gray-600: #64484b; --color-violet-300: #eac1ae; --color-violet-400: #dd9b7e; --color-violet-500: #d4805a; --color-violet-600: #cb6638; --color-violet-700: #a8522c; --color-cyan-300: #f8aad3; --color-cyan-400: #f471b6; --color-cyan-500: #f472b6; --color-cyan-600: #f0409c; --kix-bm: linear-gradient(135deg, #b0583a, #b04a85); --kix-bm1: #b0583a; --kix-bt: #382729; }
+html[data-theme='rose'] { --kix-tab-bg: #1a1319; --color-gray-600: #634860; --color-violet-300: #e6b3cd; --color-violet-400: #d685ae; --color-violet-500: #cf6fa0; --color-violet-600: #c44e8a; --color-violet-700: #a73870; --color-cyan-300: #d1a5fd; --color-cyan-400: #b26afb; --color-cyan-500: #c084fc; --color-cyan-600: #a34cfb; --kix-bm: linear-gradient(135deg, #a8437a, #8d52c4); --kix-bm1: #a8437a; --kix-bt: #382737; }
+html[data-theme='graphite'] { --kix-tab-bg: #141416; --color-gray-600: #4c4c54; --color-violet-300: #c7c9d1; --color-violet-400: #a5a8b6; --color-violet-500: #8b8fa0; --color-violet-600: #74798d; --color-violet-700: #5e6273; --color-cyan-300: #ccd0d7; --color-cyan-400: #a9b1bc; --color-cyan-500: #d1d5db; --color-cyan-600: #adb4bf; --kix-bm: linear-gradient(135deg, #4a4d5a, #62666f); --kix-bm1: #4a4d5a; --kix-bt: #2a2a2e; }
+html[data-theme='midnight'] { --kix-tab-bg: #0a0f1e; --color-gray-600: #2e4184; --color-violet-300: #abb0ed; --color-violet-400: #7880e3; --color-violet-500: #6b74e0; --color-violet-600: #4550d8; --color-violet-700: #2834c0; --color-cyan-300: #aaeef8; --color-cyan-400: #71e3f4; --color-cyan-500: #22d3ee; --color-cyan-600: #11bcd7; --kix-bm: linear-gradient(135deg, #3d46b8, #1a8aa5); --kix-bm1: #3d46b8; --kix-bt: #18234a; }
+html[data-theme='aurora'] { --kix-tab-bg: #0b1a1c; --color-gray-600: #2e5960; --color-violet-300: #acece4; --color-violet-400: #7be0d4; --color-violet-500: #2bb7a7; --color-violet-600: #259d90; --color-violet-700: #1e8075; --color-cyan-300: #b7ecc7; --color-cyan-400: #86dfa1; --color-cyan-500: #7ddc9a; --color-cyan-600: #54d17a; --kix-bm: linear-gradient(135deg, #17806f, #3d9a63); --kix-bm1: #17806f; --kix-bt: #183338; }
+html[data-theme='ember'] { --kix-tab-bg: #1a1410; --color-gray-600: #604935; --color-violet-300: #f1cca7; --color-violet-400: #e8ae72; --color-violet-500: #e0903f; --color-violet-600: #d57c22; --color-violet-700: #ad651c; --color-cyan-300: #f3ddaf; --color-cyan-400: #ebc77a; --color-cyan-500: #e8c06a; --color-cyan-600: #e1ad3e; --kix-bm: linear-gradient(135deg, #a8631a, #a07d2a); --kix-bm1: #a8631a; --kix-bt: #33261c; }
+html[data-theme='lavender'] { --kix-tab-bg: #15131f; --color-gray-600: #4c4678; --color-violet-300: #b9a5f3; --color-violet-400: #8f6eec; --color-violet-500: #a58bf0; --color-violet-600: #815cea; --color-violet-700: #5726e3; --color-cyan-300: #e4b0f2; --color-cyan-400: #d37bea; --color-cyan-500: #e0a3f0; --color-cyan-600: #ce6fe8; --kix-bm: linear-gradient(135deg, #7255c8, #a05bbd); --kix-bm1: #7255c8; --kix-bt: #2a2640; }
+html[data-theme='mocha'] { --kix-tab-bg: #17120f; --color-gray-600: #5a483d; --color-violet-300: #e2c9b6; --color-violet-400: #d0a88b; --color-violet-500: #c08a62; --color-violet-600: #b27547; --color-violet-700: #915f3a; --color-cyan-300: #ebd6b7; --color-cyan-400: #debb87; --color-cyan-500: #e5c9a0; --color-cyan-600: #d8af72; --kix-bm: linear-gradient(135deg, #8d5c36, #9a7a4e); --kix-bm1: #8d5c36; --kix-bt: #2f251f; }
+html[data-theme='coral'] { --kix-tab-bg: #1a1216; --color-gray-600: #664856; --color-violet-300: #ffa399; --color-violet-400: #ff6c5c; --color-violet-500: #ff7a6b; --color-violet-600: #ff4c38; --color-violet-700: #fd1a00; --color-cyan-300: #ffd0a3; --color-cyan-400: #ffb066; --color-cyan-500: #ffb36b; --color-cyan-600: #ff9735; --kix-bm: linear-gradient(135deg, #cc4a3a, #c77a2e); --kix-bm1: #cc4a3a; --kix-bt: #36252d; }
+html[data-theme='whatsapp'] { --kix-tab-bg: #0b141a; --color-gray-600: #354753; --color-violet-300: #99ffe9; --color-violet-400: #5cffdc; --color-violet-500: #00a884; --color-violet-600: #009072; --color-violet-700: #00765c; --color-cyan-300: #b1f1c9; --color-cyan-400: #7de8a5; --color-cyan-500: #25d366; --color-cyan-600: #1fb357; --kix-bm: linear-gradient(135deg, #005c4b, #00725c); --kix-bm1: #005c4b; --kix-bt: #202c33; }
+html[data-theme='telegram'] { --kix-tab-bg: #0e1621; --color-gray-600: #2c4158; --color-violet-300: #aacbee; --color-violet-400: #77abe3; --color-violet-500: #2b7cd3; --color-violet-600: #256bb5; --color-violet-700: #1e5794; --color-cyan-300: #a8d7fb; --color-cyan-400: #6dbcf8; --color-cyan-500: #5eb5f7; --color-cyan-600: #2d9ff5; --kix-bm: linear-gradient(135deg, #2b5278, #35649b); --kix-bm1: #2b5278; --kix-bt: #182533; }
+html[data-theme='neon'] { --kix-tab-bg: #0a0a14; --color-gray-600: #37376a; --color-violet-300: #ff99cc; --color-violet-400: #ff5cad; --color-violet-500: #ff2d95; --color-violet-600: #ff0380; --color-violet-700: #d20068; --color-cyan-300: #a3f6ff; --color-cyan-400: #66efff; --color-cyan-500: #00e5ff; --color-cyan-600: #00c3d9; --kix-bm: linear-gradient(135deg, #c4106d, #0a8fa8); --kix-bm1: #c4106d; --kix-bt: #1a1a30; }
+html[data-theme='gold'] { --kix-tab-bg: #14110a; --color-gray-600: #5d4c20; --color-violet-300: #f5dea3; --color-violet-400: #efcb6c; --color-violet-500: #d4a017; --color-violet-600: #b68a14; --color-violet-700: #947010; --color-cyan-300: #fae6a8; --color-cyan-400: #f7d66e; --color-cyan-500: #f6d365; --color-cyan-600: #f3c534; --kix-bm: linear-gradient(135deg, #8f6a0a, #a88a2e); --kix-bm1: #8f6a0a; --kix-bt: #271f10; }
+html[data-theme='dark'] { --kix-tab-bg: #101015; --color-gray-600: #35353a; --color-violet-300: #9fa1f9; --color-violet-400: #6669f5; --color-violet-500: #5b5ef4; --color-violet-600: #2f33f1; --color-violet-700: #0f13dc; --color-cyan-300: #a3a8ff; --color-cyan-400: #666eff; --color-cyan-500: #7c83ff; --color-cyan-600: #434dff; --kix-bm: linear-gradient(135deg, #4346d6, #5a60e8); --kix-bm1: #4346d6; --kix-bt: #1c1c24; }
+html[data-theme='whatsapp'] { --color-gray-950: #0b141a; --color-gray-900: #111b21; --color-gray-800: #202c33; --color-gray-700: #2a3942; --kan-glow-a: #00a88422; --kan-glow-b: #25d36614; }
+html[data-theme='whatsapp'] .kix-bottom-nav, html[data-theme='whatsapp'] header { background-color: #0b141a !important; }
+html[data-theme='whatsapp'] .kix-grad, html[data-theme='whatsapp'] .kan-fab, html[data-theme='whatsapp'] .kan-fab::after { background: linear-gradient(135deg, #00a884, #25d366) !important; }
+html[data-theme='whatsapp'] [class~='bg-violet-600'], html[data-theme='whatsapp'] [class~='bg-violet-500'] { background-color: #00a884; }
+html[data-theme='whatsapp'] .post-card { background: #111b21 !important; }
+html[data-theme='whatsapp'] .kan-gradient-text { background: linear-gradient(90deg, #25d366, #00a884); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='whatsapp'] .kan-chip-on { background: #00a88438; color: #fff; }
+html[data-theme='telegram'] { --color-gray-950: #0e1621; --color-gray-900: #17212b; --color-gray-800: #182533; --color-gray-700: #233446; --kan-glow-a: #2b7cd322; --kan-glow-b: #5eb5f714; }
+html[data-theme='telegram'] .kix-bottom-nav, html[data-theme='telegram'] header { background-color: #0e1621 !important; }
+html[data-theme='telegram'] .kix-grad, html[data-theme='telegram'] .kan-fab, html[data-theme='telegram'] .kan-fab::after { background: linear-gradient(135deg, #2b7cd3, #5eb5f7) !important; }
+html[data-theme='telegram'] [class~='bg-violet-600'], html[data-theme='telegram'] [class~='bg-violet-500'] { background-color: #2b7cd3; }
+html[data-theme='telegram'] .post-card { background: #17212b !important; }
+html[data-theme='telegram'] .kan-gradient-text { background: linear-gradient(90deg, #5eb5f7, #2b7cd3); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='telegram'] .kan-chip-on { background: #2b7cd338; color: #fff; }
+html[data-theme='neon'] { --color-gray-950: #0a0a14; --color-gray-900: #11111f; --color-gray-800: #1a1a30; --color-gray-700: #2c2c55; --kan-glow-a: #ff2d9522; --kan-glow-b: #00e5ff14; }
+html[data-theme='neon'] .kix-bottom-nav, html[data-theme='neon'] header { background-color: #0a0a14 !important; }
+html[data-theme='neon'] .kix-grad, html[data-theme='neon'] .kan-fab, html[data-theme='neon'] .kan-fab::after { background: linear-gradient(135deg, #ff2d95, #00e5ff) !important; }
+html[data-theme='neon'] [class~='bg-violet-600'], html[data-theme='neon'] [class~='bg-violet-500'] { background-color: #ff2d95; }
+html[data-theme='neon'] .post-card { background: #11111f !important; }
+html[data-theme='neon'] .kan-gradient-text { background: linear-gradient(90deg, #00e5ff, #ff2d95); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='neon'] .kan-chip-on { background: #ff2d9538; color: #fff; }
+html[data-theme='gold'] { --color-gray-950: #14110a; --color-gray-900: #1c170c; --color-gray-800: #271f10; --color-gray-700: #4a3d1a; --kan-glow-a: #d4a01722; --kan-glow-b: #f6d36514; }
+html[data-theme='gold'] .kix-bottom-nav, html[data-theme='gold'] header { background-color: #14110a !important; }
+html[data-theme='gold'] .kix-grad, html[data-theme='gold'] .kan-fab, html[data-theme='gold'] .kan-fab::after { background: linear-gradient(135deg, #d4a017, #f6d365) !important; }
+html[data-theme='gold'] [class~='bg-violet-600'], html[data-theme='gold'] [class~='bg-violet-500'] { background-color: #d4a017; }
+html[data-theme='gold'] .post-card { background: #1c170c !important; }
+html[data-theme='gold'] .kan-gradient-text { background: linear-gradient(90deg, #f6d365, #d4a017); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='gold'] .kan-chip-on { background: #d4a01738; color: #fff; }
+/* tabs / selected pills follow the accent in every dark theme */
+html:not([data-theme='light']):not([data-theme='kan']) .seg-btn.seg-on { background: var(--color-violet-500); color: #fff; }
+html:not([data-theme='light']):not([data-theme='kan']) .kan-chip-on { box-shadow: inset 0 0 0 1px var(--color-violet-400); }
+html:not([data-theme='light']):not([data-theme='kan']) input:focus, html:not([data-theme='light']):not([data-theme='kan']) textarea:focus { border-color: var(--color-violet-500) !important; }
+html[data-theme='light'] { --kix-bm: linear-gradient(135deg, #6366f1, #4f46e5); --kix-bm1: #5b5ef4; --kix-bt: #ffffff; }
+html[data-theme='light'] .kix-b-their { color: #1c1c28 !important; box-shadow: 0 1px 4px rgba(15, 15, 40, 0.10); }
+html[data-theme='kan'] { --kix-bm: linear-gradient(135deg, #6a5fd6, #3f8fb5); --kix-bm1: #6a5fd6; --kix-bt: #25254a; }

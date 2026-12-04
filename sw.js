@@ -35,7 +35,7 @@ self.addEventListener('push', (event) => {
         renotify: !quiet,
         silent: !!quiet,
         vibrate: quiet ? undefined : (isCall ? [600, 250, 600, 250, 600, 250, 600] : [200, 100, 200]),
-        requireInteraction: !inFront, // stays on screen until opened or dismissed; Android shows these as a pop-down banner
+        requireInteraction: true, // stays on screen until opened or dismissed; Android / desktop show it as a pop-down banner over any screen
         actions: isCall ? [{ action: 'answer', title: '\u0631\u062f' }, { action: 'decline', title: '\u0631\u0641\u0636' }] : undefined,
         timestamp: Date.now(),
         icon,
@@ -132,6 +132,9 @@ self.addEventListener('notificationclick', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
+  // Videos and audio ask for byte ranges. A saved full copy (200) answering a range request breaks playback on iPhone / Safari
+  // (no picture, no sound), so media is never served from here: it always goes straight to the network.
+  if (req.headers.has('range') || req.destination === 'video' || req.destination === 'audio') return;
   const url = new URL(req.url);
 
   if (req.mode === 'navigate') {

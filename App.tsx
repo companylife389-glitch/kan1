@@ -217,6 +217,10 @@ interface ChatBackground {
   value: string;
   key?: string;
 }
+// The wallpaper picked for "all chats" is remembered, so chats that start later get it too.
+let kixDefBg: ChatBackground | undefined;
+const KIX_DEF_BG_KEY = 'kix-default-bg';
+const kixReadDefBg = (): { type: ChatBackground['type']; value: string } | null => { try { const j = JSON.parse(localStorage.getItem(KIX_DEF_BG_KEY) || 'null'); return j && j.type && j.value ? j : null; } catch { return null; } };
 
 interface User {
   id: string;
@@ -800,10 +804,18 @@ async function loadConversations(me: string): Promise<Conversation[]> {
   const rows = ((msgs.data ?? []) as unknown as MessageRow[]).slice().reverse();
   const bgRows = (bgs.data ?? []) as { conversation_id: string; type: ChatBackground['type']; value: string }[];
   const imagePath = (value: string) => value.replace(/^storage:/, '');
+  const defRow = kixReadDefBg();
   const urls = await signPaths([
     ...rows.flatMap(r => (r.media_path ? [r.media_path] : [])),
     ...bgRows.filter(b => b.type === 'image').map(b => imagePath(b.value)),
+    ...(defRow && defRow.type === 'image' ? [imagePath(defRow.value)] : []),
   ]);
+  let defaultBg: ChatBackground | undefined;
+  if (defRow) {
+    const dv = defRow.type === 'image' ? urls.get(imagePath(defRow.value)) : defRow.value;
+    if (dv) { defaultBg = { type: defRow.type, value: dv, key: defRow.type === 'image' ? imagePath(defRow.value) : undefined }; if (defaultBg.key) void cachedBgUrl(defaultBg.key, dv); }
+  }
+  kixDefBg = defaultBg;
 
   const backgrounds = new Map<string, ChatBackground>();
   for (const b of bgRows) {
@@ -825,7 +837,7 @@ async function loadConversations(me: string): Promise<Conversation[]> {
     participants: [c.user_a, c.user_b],
     messages: byConversation.get(c.id) ?? [],
     lastActivity: new Date(c.last_activity).getTime(),
-    background: backgrounds.get(c.id),
+    background: backgrounds.get(c.id) ?? defaultBg,
   }));
 }
 
@@ -1150,7 +1162,11 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     if (!el || !v || typeof IntersectionObserver === 'undefined') return;
     const io = new IntersectionObserver(es => {
       const e = es[0];
-      if (e.intersectionRatio >= 0.6) { v.muted = true; setMuted(true); void v.play().catch(() => undefined); }
+      if (e.intersectionRatio >= 0.6) {
+        let snd = true; try { snd = localStorage.getItem('kix-autoplay-sound') !== '0'; } catch { /* ignore */ }
+        v.muted = !snd; setMuted(!snd);
+        void v.play().catch(() => { v.muted = true; setMuted(true); void v.play().catch(() => undefined); });
+      }
       else if (!v.paused) v.pause();
     }, { threshold: [0, 0.6] });
     io.observe(el);
@@ -1205,7 +1221,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   useEffect(() => {
     const id = window.setInterval(() => {
       const v = videoRef.current;
-      if (!v || !v.duration || v.duration < 120) return;
+      if (!v || viewAutoplay || !v.duration || v.duration < 120) return;
       try {
         if (!v.paused && v.currentTime > 5 && v.currentTime < v.duration - 5) localStorage.setItem(resumeKey, String(Math.floor(v.currentTime)));
         else if (v.currentTime >= v.duration - 5) localStorage.removeItem(resumeKey);
@@ -1788,7 +1804,70 @@ function QueueChip({ files, onRemove, onClear }: { files: File[]; onRemove: (i: 
 }
 
 // ============ Send preview (WhatsApp style): full screen, swipe between pictures / videos, zoom, caption under each, pencil on demand ============
-type SendItem = { file: File; url: string; kind: 'image' | 'video' | 'file'; caption: string };
+type SendItem = { file: File; url: string; kind: 'image' | 'video' | 'file'; caption: string; dur?: number; s?: number; e?: number };
+// Real trimming: the chosen part is played once (silently) and recorded again, so the sent file is only that part.
+async function kixTrimVideo(file: File, start: number, end: number, onProgress: (p: number) => void): Promise<File> {
+  const url = URL.createObjectURL(file);
+  try {
+    const v = document.createElement('video') as HTMLVideoElement & { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream };
+    v.src = url; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous';
+    const cap = v.captureStream ?? v.mozCaptureStream;
+    if (!cap || typeof MediaRecorder === 'undefined') throw new Error('unsupported');
+    await new Promise<void>((ok, bad) => { v.onloadedmetadata = () => ok(); v.onerror = () => bad(new Error('load')); });
+    const AC = (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext);
+    const ac = new AC();
+    const dest = ac.createMediaStreamDestination();
+    ac.createMediaElementSource(v).connect(dest); // sound goes to the recorder only, nothing is played aloud
+    v.currentTime = start;
+    await new Promise<void>(r => { v.onseeked = () => r(); });
+    const vs = cap.call(v);
+    const stream = new MediaStream([...vs.getVideoTracks(), ...dest.stream.getAudioTracks()]);
+    const mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m)) ?? '';
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 3_500_000, audioBitsPerSecond: 128_000 } : undefined);
+    const chunks: Blob[] = [];
+    rec.ondataavailable = ev => { if (ev.data.size) chunks.push(ev.data); };
+    const done = new Promise<Blob>((ok) => { rec.onstop = () => ok(new Blob(chunks, { type: rec.mimeType || mime || 'video/webm' })); });
+    rec.start(500);
+    await ac.resume().catch(() => undefined);
+    await v.play();
+    await new Promise<void>((ok) => {
+      const guard = window.setTimeout(ok, (end - start) * 1000 + 8000);
+      const tick = () => { onProgress(Math.min(1, (v.currentTime - start) / Math.max(0.1, end - start))); if (v.currentTime >= end - 0.05 || v.ended) { window.clearTimeout(guard); ok(); } else requestAnimationFrame(tick); };
+      tick();
+    });
+    v.pause(); rec.stop(); vs.getTracks().forEach(t => t.stop());
+    const blob = await done; void ac.close().catch(() => undefined);
+    const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '-trim.' + ext, { type: blob.type });
+  } finally { URL.revokeObjectURL(url); }
+}
+function kixClock(sec: number) { const n = Math.max(0, Math.round(sec)); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`; }
+function TrimBar({ dur, s, e, onChange, onSeek }: { dur: number; s: number; e: number; onChange: (s: number, e: number) => void; onSeek: (t: number) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const drag = useRef<'s' | 'e' | null>(null);
+  const t = (x: number) => { const r = ref.current!.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)) * dur; };
+  const gap = Math.min(1, dur / 2);
+  const move = (ev: React.PointerEvent) => {
+    if (!drag.current) return;
+    const v = t(ev.clientX);
+    if (drag.current === 's') { const ns = Math.min(v, e - gap); onChange(ns, e); onSeek(ns); } else { const ne = Math.max(v, s + gap); onChange(s, ne); onSeek(Math.max(s, ne - 0.1)); }
+  };
+  const handle = (which: 's' | 'e', pos: number) => (
+    <div onPointerDown={ev => { drag.current = which; (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId); }} onPointerMove={move} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}
+      className="absolute top-[-4px] bottom-[-4px] w-5 rounded-md bg-yellow-300 flex items-center justify-center" style={{ left: `calc(${(pos / dur) * 100}% - 10px)`, touchAction: 'none' }}>
+      <span className="w-0.5 h-4 rounded bg-black/60" />
+    </div>
+  );
+  return (
+    <div dir="ltr" className="px-5 pt-3 pb-1 shrink-0 select-none">
+      <div className="flex items-center justify-between text-[11px] text-white/85 tabular-nums mb-2"><span>{kixClock(s)}</span><span className="px-2 py-0.5 rounded-full bg-white/15">✂ {kixClock(e - s)}</span><span>{kixClock(e)}</span></div>
+      <div ref={ref} className="relative h-9 rounded-lg bg-white/15">
+        <div className="absolute inset-y-0 border-y-2 border-yellow-300 bg-yellow-300/20" style={{ left: `${(s / dur) * 100}%`, width: `${((e - s) / dur) * 100}%` }} />
+        {handle('s', s)}{handle('e', e)}
+      </div>
+    </div>
+  );
+}
 function ZoomBox({ children, onScaled }: { children: React.ReactNode; onScaled?: (z: boolean) => void }) {
   const [t, setT] = useState({ s: 1, x: 0, y: 0 });
   const g = useRef<{ d: number; s: number; x: number; y: number; px: number; py: number; n: number } | null>(null);
@@ -1827,6 +1906,8 @@ function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: 
   const [zoomed, setZoomed] = useState(false);
   const [editing, setEditing] = useState<File | null>(null);
   const sx = useRef<number | null>(null);
+  const vRef = useRef<HTMLVideoElement>(null);
+  const [busy, setBusy] = useState<number | null>(null);
   const itemsRef = useRef(items); itemsRef.current = items;
   useEffect(() => () => { itemsRef.current.forEach(x => { if (x.url) URL.revokeObjectURL(x.url); }); }, []);
   useEffect(() => { if (items.length === 0) onCancel(); }, [items.length]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1835,6 +1916,22 @@ function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: 
   const go = (n: number) => { setZoomed(false); setI(Math.max(0, Math.min(items.length - 1, n))); };
   const remove = () => { URL.revokeObjectURL(cur.url); setItems(l => l.filter((_, k) => k !== i)); setI(v => Math.max(0, Math.min(v, items.length - 2))); setZoomed(false); };
   const setCap = (c: string) => setItems(l => l.map((x, k) => (k === i ? { ...x, caption: c.slice(0, 1000) } : x)));
+  const patchCur = (p: Partial<SendItem>) => setItems(l => l.map(x => (x.url === cur.url ? { ...x, ...p } : x)));
+  const doSend = async () => {
+    if (busy !== null) return;
+    try {
+      const out: { file: File; caption: string }[] = [];
+      for (const x of items) {
+        let f = x.file;
+        if (x.kind === 'video' && x.dur && x.s !== undefined && x.e !== undefined && (x.s > 0.2 || x.e < x.dur - 0.2)) {
+          setBusy(0);
+          try { f = await kixTrimVideo(x.file, x.s, x.e, setBusy); } catch (err) { console.error(err); window.alert('القص مش مدعوم على المتصفح ده، هيتبعت الفيديو كامل.'); }
+        }
+        out.push({ file: f, caption: x.caption });
+      }
+      onSend(out);
+    } finally { setBusy(null); }
+  };
   return createPortal(
     <div dir="ltr" className="kix-force-dark kan-always-white fixed inset-x-0 z-[200] bg-black flex flex-col" style={KB_BOX}>
       <div className="flex items-center justify-between px-3 py-2 shrink-0" style={{ paddingTop: 'max(env(safe-area-inset-top), 8px)' }}>
@@ -1852,12 +1949,15 @@ function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: 
       >
         <ZoomBox key={cur.url || cur.file.name} onScaled={setZoomed}>
           {cur.kind === 'image' ? <img src={cur.url} alt="" draggable={false} className="max-w-full max-h-full object-contain select-none" />
-            : cur.kind === 'video' ? <video src={cur.url} controls playsInline className="max-w-full max-h-full" />
+            : cur.kind === 'video' ? <video ref={vRef} src={cur.url} controls playsInline className="max-w-full max-h-full"
+              onLoadedMetadata={e => { const d = e.currentTarget.duration; if (isFinite(d) && d > 0) patchCur({ dur: d, s: cur.s ?? 0, e: cur.e ?? d }); }}
+              onTimeUpdate={e => { const v = e.currentTarget; if (cur.e !== undefined && v.currentTime >= cur.e) { v.pause(); v.currentTime = cur.s ?? 0; } }} />
               : <div className="flex flex-col items-center gap-2 text-white"><FileText size={56} color="#67e8f9" /><div className="text-sm max-w-[260px] truncate" dir="auto">{cur.file.name}</div><div className="text-xs text-white/60">{formatBytes(cur.file.size)}</div></div>}
         </ZoomBox>
         {items.length > 1 && i > 0 && <button onClick={() => go(i - 1)} className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 items-center justify-center"><ChevronLeft size={22} color="#fff" /></button>}
         {items.length > 1 && i < items.length - 1 && <button onClick={() => go(i + 1)} className="hidden sm:flex absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 items-center justify-center"><ChevronRight size={22} color="#fff" /></button>}
       </div>
+      {cur.kind === 'video' && cur.dur && cur.dur > 1.5 && cur.s !== undefined && cur.e !== undefined ? <TrimBar dur={cur.dur} s={cur.s} e={cur.e} onChange={(a, b) => patchCur({ s: a, e: b })} onSeek={t => { if (vRef.current) { vRef.current.pause(); vRef.current.currentTime = t; } }} /> : null}
       {items.length > 1 && (
         <div className="flex gap-2 px-3 py-2 overflow-x-auto shrink-0 no-scrollbar">
           {items.map((x, k) => (
@@ -1869,8 +1969,9 @@ function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: 
       )}
       <div className="flex items-center gap-2 px-3 pt-1 shrink-0" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
         <input dir="auto" value={cur.caption} onChange={e => setCap(e.target.value)} placeholder="أضف تعليقاً..." className="flex-1 min-w-0 px-4 py-2.5 bg-white/10 rounded-full text-[16px] text-white placeholder-gray-400 focus:outline-none" />
-        <button onClick={() => onSend(items.map(x => ({ file: x.file, caption: x.caption })))} className="w-11 h-11 rounded-full bg-gradient-to-br from-violet-600 to-cyan-500 flex items-center justify-center shrink-0" aria-label="إرسال"><Send size={19} color="#fff" className="-translate-x-0.5" /></button>
+        <button onClick={() => void doSend()} className="w-11 h-11 rounded-full bg-gradient-to-br from-violet-600 to-cyan-500 flex items-center justify-center shrink-0" aria-label="إرسال"><Send size={19} color="#fff" className="-translate-x-0.5" /></button>
       </div>
+      {busy !== null && <div className="absolute inset-0 z-50 bg-black/85 flex flex-col items-center justify-center gap-3 text-white"><span className="block w-9 h-9 rounded-full border-4 border-white/20 border-t-white animate-spin" /><div className="text-sm font-bold">جاري قص الفيديو… {Math.round(busy * 100)}%</div><div className="text-xs text-white/60">سيب الشاشة مفتوحة لحد ما يخلص</div></div>}
       {editing && <MediaEditor file={editing} onSend={f => onSend(items.map(x => ({ file: x.file === editing ? f : x.file, caption: x.caption })))} onDone={f => { setItems(l => l.map(x => { if (x.file !== editing) return x; URL.revokeObjectURL(x.url); return { ...x, file: f, url: URL.createObjectURL(f) }; })); setEditing(null); }} onDelete={() => { setEditing(null); remove(); }} onCancel={() => setEditing(null)} />}
     </div>,
     document.body
@@ -1888,11 +1989,15 @@ function takeFiles(e: React.ChangeEvent<HTMLInputElement>, hasPreview: boolean, 
 }
 
 // ============ Themes ============
-type ThemeKey = 'kan' | 'light' | 'dark' | 'ocean' | 'forest' | 'sunset' | 'rose' | 'graphite' | 'midnight' | 'aurora' | 'ember' | 'lavender' | 'mocha' | 'coral';
-const THEME_COLORS: Record<ThemeKey, string> = { kan: '#161830', light: '#f3f3f7', dark: '#101015', ocean: '#0d1a24', forest: '#0f1a15', sunset: '#1b1416', rose: '#1a1319', graphite: '#141416', midnight: '#0a0f1e', aurora: '#0b1a1c', ember: '#1a1410', lavender: '#15131f', mocha: '#17120f', coral: '#1a1216' };
+type ThemeKey = 'kan' | 'whatsapp' | 'telegram' | 'neon' | 'gold' | 'light' | 'dark' | 'ocean' | 'forest' | 'sunset' | 'rose' | 'graphite' | 'midnight' | 'aurora' | 'ember' | 'lavender' | 'mocha' | 'coral';
+const THEME_COLORS: Record<ThemeKey, string> = { kan: '#161830', whatsapp: '#0b141a', telegram: '#0e1621', neon: '#0a0a14', gold: '#14110a', light: '#f3f3f7', dark: '#101015', ocean: '#0d1a24', forest: '#0f1a15', sunset: '#1b1416', rose: '#1a1319', graphite: '#141416', midnight: '#0a0f1e', aurora: '#0b1a1c', ember: '#1a1410', lavender: '#15131f', mocha: '#17120f', coral: '#1a1216' };
 // One list drives the picker: adding a theme = one line here + one CSS block.
 const THEME_LIST: { key: ThemeKey; label: string; bg: string; card: string; accent: string; line: string }[] = [
   { key: 'kan', label: 'KIX', bg: '#111226', card: '#1a1c34', accent: 'linear-gradient(135deg,#6a5fd6,#3fa6c4)', line: '#353960' },
+  { key: 'whatsapp', label: 'أخضر واتساب', bg: '#0b141a', card: '#202c33', accent: 'linear-gradient(135deg,#00a884,#25d366)', line: '#2a3942' },
+  { key: 'telegram', label: 'أزرق تيليجرام', bg: '#0e1621', card: '#182533', accent: 'linear-gradient(135deg,#2b7cd3,#5eb5f7)', line: '#233446' },
+  { key: 'neon', label: 'نيون', bg: '#0a0a14', card: '#141428', accent: 'linear-gradient(135deg,#ff2d95,#00e5ff)', line: '#2c2c55' },
+  { key: 'gold', label: 'ذهبي فخم', bg: '#14110a', card: '#211b0e', accent: 'linear-gradient(135deg,#d4a017,#f6d365)', line: '#4a3d1a' },
   { key: 'light', label: 'فاتح', bg: '#f3f3f7', card: '#ffffff', accent: '#6366f1', line: '#d8d8e2' },
   { key: 'dark', label: 'داكن', bg: '#101015', card: '#121217', accent: '#5b5ef4', line: '#2a2a2e' },
   { key: 'ocean', label: 'المحيط', bg: '#0d1a24', card: '#12232f', accent: 'linear-gradient(135deg,#4aa8d8,#2dd4bfcc)', line: '#28485c' },
@@ -7979,7 +8084,7 @@ function StickerMedia({ url, video, onLoad }: { url: string; video: boolean; onL
     return () => io.disconnect();
   }, []);
   return (
-    <div ref={box} className="w-36 h-36 pointer-events-none" style={{ contain: 'layout paint size' }}>
+    <div ref={box} className="w-48 h-48 max-w-[62vw] max-h-[62vw] pointer-events-none" style={{ contain: 'layout paint size' }}>
       {live && (video
         ? <LoopVideo src={url} className="w-36 h-36 object-contain pointer-events-none" />
         : <img src={url} alt="" draggable={false} decoding="async" onLoad={() => { setShown(true); onLoad?.(); }} style={{ opacity: shown ? 1 : 0, transition: 'opacity .2s' }} className="w-36 h-36 object-contain pointer-events-none" />)}
@@ -9487,13 +9592,13 @@ function AppInner() {
       </main>
 
       {/* Home refresh: a pill drops from the top while the feed reloads */}
-      <style>{'@keyframes kanHomeSpin{0%{transform:rotate(0) scale(1)}50%{transform:rotate(180deg) scale(1.25)}100%{transform:rotate(360deg) scale(1)}}@keyframes kanHomePop{0%{transform:scale(1)}40%{transform:scale(1.35) translateY(-3px)}100%{transform:scale(1)}}@keyframes kanRing{to{transform:rotate(360deg)}}.kan-home-spin{animation:kanHomeSpin .9s ease-in-out infinite}.kan-home-pop{animation:kanHomePop .2s cubic-bezier(.2,.9,.3,1.2)}'}</style>
+      <style>{'@keyframes kanHomeSpin{to{transform:rotate(360deg)}}@keyframes kanHomePop{0%{transform:scale(1)}40%{transform:scale(1.35) translateY(-3px)}100%{transform:scale(1)}}@keyframes kanRing{to{transform:rotate(360deg)}}.kan-home-spin{animation:kanHomeSpin .8s linear infinite}.kan-home-pop{animation:kanHomePop .2s cubic-bezier(.2,.9,.3,1.2)}'}</style>
       <div
         aria-hidden
         style={{ position: 'fixed', top: 'max(0.75rem, env(safe-area-inset-top))', left: '50%', transform: homeRefreshing ? 'translate(-50%, 0) scale(1)' : 'translate(-50%, -140%) scale(.85)', opacity: homeRefreshing ? 1 : 0, transition: 'transform .45s cubic-bezier(.2,.9,.3,1.2), opacity .3s ease' }}
-        className="z-[60] pointer-events-none flex items-center gap-2 px-4 py-2 rounded-full bg-gray-900/95 border border-cyan-400/40 shadow-[0_8px_30px_-6px_rgba(34,211,238,0.55)] backdrop-blur-xl"
+        className="z-[60] pointer-events-none flex items-center gap-2 px-4 py-2 rounded-full bg-gray-900/95 border border-violet-400/40 shadow-lg backdrop-blur-xl"
       >
-        <span className="block w-4 h-4 rounded-full border-2 border-cyan-300/30 border-t-cyan-300" style={{ animation: 'kanRing .7s linear infinite' }} />
+        <span className="block w-4 h-4 rounded-full border-2 border-violet-300/30 border-t-violet-300" style={{ animation: 'kanRing .7s linear infinite' }} />
         <span className="text-xs font-bold text-white">{t('جاري التحديث')}</span>
       </div>
 
@@ -10164,7 +10269,7 @@ function PostCarousel({ items, poster, onTap }: { items: NonNullable<Post['extra
                 onClick={e => { e.stopPropagation(); const open = () => setViewer({ src: m.url, name: m.name }); onTap ? onTap(open) : open(); }}
                 className="w-full max-h-[70vh] object-cover cursor-zoom-in" />
             ) : m.type === 'video' ? (
-              <VideoPlayer src={m.url} poster={i === 0 ? poster : undefined} className="w-full max-h-[70vh]" />
+              <VideoPlayer src={m.url} poster={i === 0 ? poster : undefined} className="w-full max-h-[70vh]" viewAutoplay tapUi onEnded={() => { if (i < items.length - 1) jump(i + 1); }} />
             ) : (
               <div className="w-full h-40 flex items-center gap-3 px-4" dir={DIR}>
                 <FileText size={32} className="text-cyan-400 shrink-0" />
@@ -11095,7 +11200,7 @@ function ReelItem({ post, author, users, setUsers, currentUser, muted, onToggleM
     const video = videoRef.current;
     if (!box || !video) return;
     const turn = (on: boolean) => {
-      if (on) { activeRef.current = true; setPaused(false); void video.play().catch(() => undefined); }
+      if (on) { activeRef.current = true; setPaused(false); void video.play().catch(() => { video.muted = true; void video.play().catch(() => undefined); }); }
       else if (activeRef.current) { activeRef.current = false; video.pause(); video.currentTime = 0; }
     };
     // Two reels half on screen: only the one showing the bigger part plays (and its music).
@@ -11179,7 +11284,7 @@ function ReelItem({ post, author, users, setUsers, currentUser, muted, onToggleM
       <video
         ref={videoRef}
         src={near ? post.media?.url : undefined}
-        className={`absolute inset-0 w-full h-full ${landscape ? 'object-contain' : 'object-cover md:object-contain'}`}
+        className={`absolute inset-0 w-full h-full ${landscape ? 'object-contain' : 'object-cover'}`}
         onLoadedMetadata={e => { if (activeRef.current) void e.currentTarget.play().catch(() => undefined); setLandscape(e.currentTarget.videoWidth > e.currentTarget.videoHeight); setDur(e.currentTarget.duration || 0); }}
         onTimeUpdate={e => { const v = e.currentTarget; if (!scrub && v.duration) setProg(v.currentTime / v.duration); }}
         loop={!autoNext}
@@ -11445,7 +11550,7 @@ function ReelsTab({ posts, setPosts, users, setUsers, currentUser, onOpenProfile
   onCreate: () => void;
   onLoadPage: (opts: FetchPostsOptions) => Promise<Post[]>;
 }) {
-  const [muted, setMuted] = useState(() => { try { return localStorage.getItem('kix-reels-sound') !== '1'; } catch { return true; } });
+  const [muted, setMuted] = useState(() => { try { return localStorage.getItem('kix-reels-sound') === '0'; } catch { return false; } });
   const autoNext = true;
   const [commentsFor, setCommentsFor] = useState<string | null>(null);
   const swReel = useRef<{ x: number; y: number; t: number } | null>(null);
@@ -11561,7 +11666,7 @@ function VideoThumb({ post }: { post: Post }) {
   );
 }
 
-function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { post: Post; author: User; onOpen: () => void; saved: boolean; onSave: () => void; onChannel: () => void; subs: number }) {
+function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs, isSub, onSub, notify, onNotify }: { post: Post; author: User; onOpen: () => void; saved: boolean; onSave: () => void; onChannel: () => void; subs: number; isSub?: boolean; onSub?: () => void; notify?: boolean; onNotify?: () => void }) {
   const resume = (() => { try { return Number(localStorage.getItem(`kan-pos:${(post.media?.url ?? '').split('?')[0].slice(-120)}`)) || 0; } catch { return 0; } })();
   return (
     <div onClick={onOpen} role="button" className="text-right group block w-full cursor-pointer">
@@ -11576,6 +11681,9 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
         <button onClick={e => { e.stopPropagation(); onSave(); }} aria-label="مشاهدة لاحقاً" className="absolute top-2 left-2 w-8 h-8 rounded-full flex items-center justify-center text-white bg-black/55">
           <BookmarkIcon size={15} color="#fff" fill={saved ? '#fff' : 'none'} />
         </button>
+        <button onClick={e => { e.stopPropagation(); void downloadFile(post.media!.url, post.media!.name || 'video.mp4'); }} aria-label="تنزيل الفيديو" className="absolute top-2 left-12 w-8 h-8 rounded-full flex items-center justify-center text-white bg-black/55">
+          <Download size={15} color="#fff" />
+        </button>
       </div>
       <div className="flex gap-2.5 mt-2.5 max-[559px]:px-0.5">
         <button onClick={e => { e.stopPropagation(); onChannel(); }} aria-label="القناة"><Avatar userId={author.id} src={author.avatar} name={author.displayName} size="sm" /></button>
@@ -11583,6 +11691,16 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs }: { p
           <div className="text-white font-bold text-[15px] leading-snug line-clamp-2">{post.title || post.text || 'فيديو'}</div>
           <button onClick={e => { e.stopPropagation(); onChannel(); }} className="text-xs text-gray-400 mt-0.5 hover:text-white truncate max-w-full block">{author.displayName} · {subs} مشترك</button>
           <div className="text-xs text-gray-500">{post.likes.length} إعجاب · {formatTime(post.timestamp)}</div>
+          {onSub && (
+            <div className="flex items-center gap-2 mt-1.5">
+              <button onClick={e => { e.stopPropagation(); onSub(); }} className={`px-3.5 py-1 rounded-full text-xs font-bold ${isSub ? 'bg-gray-800 text-gray-300' : 'kix-grad text-white'}`}>{isSub ? 'مشترك ✓' : 'اشتراك'}</button>
+              {isSub && onNotify && (
+                <button onClick={e => { e.stopPropagation(); onNotify(); }} aria-label="تفعيل إشعارات القناة" className={`w-8 h-8 rounded-full flex items-center justify-center ${notify ? 'kix-grad' : 'bg-gray-800'}`}>
+                  {notify ? <Bell size={15} color="#fff" /> : <BellOff size={15} color="#fff" />}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -11626,6 +11744,13 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [post.id]);
+  // Like YouTube: the player stays pinned while you read / comment; pull the grip down (or tap the arrow) to shrink it into a small window you can drag.
+  const [mini, setMini] = useState(false);
+  const [mp, setMp] = useState({ x: 0, y: 0 });
+  const miniBox = useRef<HTMLDivElement>(null);
+  const gripY = useRef<number | null>(null);
+  const dragRef = useRef<{ x: number; y: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const miniToggle = () => { const v = miniBox.current?.querySelector('video'); if (v) { if (v.paused) void v.play().catch(() => undefined); else v.pause(); } };
 
   return (
     <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-6 sm:px-4 pb-6">
@@ -11633,8 +11758,28 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
         <button onClick={onBack} className="flex items-center gap-1 text-gray-400 hover:text-white text-sm px-4 sm:px-0 py-3">
           <ChevronRight size={18} color="#fff" /> {t('رجوع')}
         </button>
-        <div className="aspect-video w-full bg-black sm:rounded-xl overflow-hidden">
+        <div className={mini ? 'h-0' : 'sticky z-30 aspect-video w-full bg-black'} style={mini ? undefined : { top: '3.5rem' }}>
+        <div ref={miniBox} className={mini ? 'fixed z-[70] w-64 max-w-[70vw] aspect-video rounded-xl overflow-hidden shadow-2xl ring-1 ring-white/25 bg-black' : 'relative w-full h-full sm:rounded-xl overflow-hidden bg-black'} style={mini ? { bottom: 'calc(5rem + env(safe-area-inset-bottom, 0px))', insetInlineEnd: '0.75rem', transform: `translate(${mp.x}px, ${mp.y}px)` } : undefined}>
           <VideoPlayer key={post.id} src={post.media!.url} poster={post.coverUrl} tracks={post.tracks} menuTop autoPlay tapUi className="w-full h-full object-contain" onNext={related.length ? goNext : undefined} onEnded={() => { if (autoNext && related.length) goNext(); }} onPrev={kixTrail.length ? () => { const p = kixTrail.pop(); if (p) onOpenRelated(p); } : undefined} />
+          {!mini && (
+            <div data-noswipe className="absolute top-0 left-[32%] right-[32%] h-8 z-20 flex items-start justify-center cursor-grab" style={{ touchAction: 'none' }}
+              onPointerDown={e => { gripY.current = e.clientY; (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); }}
+              onPointerMove={e => { if (gripY.current !== null && e.clientY - gripY.current > 48) { gripY.current = null; setMp({ x: 0, y: 0 }); setMini(true); } }}
+              onPointerUp={() => { gripY.current = null; }} onPointerCancel={() => { gripY.current = null; }}
+              onClick={e => { e.stopPropagation(); setMp({ x: 0, y: 0 }); setMini(true); }}>
+              <span className="mt-1 px-3 py-0.5 rounded-full bg-black/45 text-white flex items-center"><ChevronDown size={16} color="#fff" /></span>
+            </div>
+          )}
+          {mini && (
+            <div data-noswipe className="absolute inset-0 z-20" style={{ touchAction: 'none' }}
+              onPointerDown={e => { dragRef.current = { x: e.clientX, y: e.clientY, ox: mp.x, oy: mp.y, moved: false }; (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); }}
+              onPointerMove={e => { const d = dragRef.current; if (!d) return; const dx = e.clientX - d.x, dy = e.clientY - d.y; if (Math.abs(dx) + Math.abs(dy) > 6) d.moved = true; if (d.moved) setMp({ x: d.ox + dx, y: d.oy + dy }); }}
+              onPointerUp={() => { const d = dragRef.current; dragRef.current = null; if (d && !d.moved) { setMini(false); window.scrollTo(0, 0); } }} onPointerCancel={() => { dragRef.current = null; }}>
+              <button onPointerDown={e => e.stopPropagation()} onPointerUp={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onBack(); }} aria-label="إغلاق" className="absolute top-1.5 end-1.5 w-7 h-7 rounded-full bg-black/65 flex items-center justify-center"><X size={15} color="#fff" /></button>
+              <button onPointerDown={e => e.stopPropagation()} onPointerUp={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); miniToggle(); }} aria-label="تشغيل / إيقاف" className="absolute bottom-1.5 start-1.5 w-8 h-8 rounded-full bg-black/65 flex items-center justify-center"><Play size={15} color="#fff" fill="#fff" /></button>
+            </div>
+          )}
+        </div>
         </div>
         <div className="px-4 sm:px-0 mt-3">
           <h1 className="text-lg font-bold text-white leading-snug">{post.title || 'فيديو'}</h1>
@@ -12734,7 +12879,7 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
       <div className={`grid grid-cols-1 min-[560px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6 ${vf === 'lib' && !channelUser ? 'hidden' : ''}`}>
         {shown.map(v => {
           const author = users.find(u => u.id === v.userId);
-          return author ? <VideoCard key={v.id} post={v} author={author} onOpen={() => openVid(v.id)} saved={wl.includes(v.id)} onSave={() => toggleWl(v.id)} onChannel={() => setChannel(author.id)} subs={subsOf(author.id)} /> : null;
+          return author ? <VideoCard key={v.id} post={v} author={author} onOpen={() => openVid(v.id)} saved={wl.includes(v.id)} onSave={() => toggleWl(v.id)} onChannel={() => setChannel(author.id)} subs={subsOf(author.id)} isSub={isSub(author.id)} onSub={author.id !== currentUser.id ? () => void toggleSub(author.id) : undefined} notify={notifyOf(author.id)} onNotify={() => void toggleNotify(author.id)} /> : null;
         })}
       </div>
       <div ref={sentinel} className="h-10 flex items-center justify-center text-xs text-gray-500 mt-4">
@@ -15969,6 +16114,7 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: () => void; la
 }
 function PlaybackSettings({ uid }: { uid: string }) {
   const [auto, setAuto] = useState(() => kanAutoplayOn());
+  const [snd, setSnd] = useState(() => { try { return localStorage.getItem('kix-autoplay-sound') !== '0'; } catch { return true; } });
   const [off, setOff] = useState(() => kanFlag(KAN_OFFLINE_KEY));
   const [prog, setProg] = useState<{ d: number; t: number; fin?: boolean; err?: boolean } | null>(null);
   const saved = Number(localStorage.getItem('kan_offline_n_' + uid) || 0);
@@ -15983,9 +16129,16 @@ function PlaybackSettings({ uid }: { uid: string }) {
       <div className="flex items-center gap-3">
         <div className="flex-1 min-w-0">
           <div className="text-sm font-semibold text-white">{ar ? 'التشغيل التلقائي' : 'Autoplay'}</div>
-          <p className="text-xs text-gray-400 mt-0.5">{ar ? 'الفيديوهات تشتغل لوحدها وانت بتقلّب في الرئيسية (من غير صوت).' : 'Videos play by themselves as you scroll the Home feed (muted).'}</p>
+          <p className="text-xs text-gray-400 mt-0.5">{ar ? 'الفيديوهات والريلز تشتغل لوحدها وانت بتقلّب في الرئيسية.' : 'Videos and reels play by themselves as you scroll the Home feed.'}</p>
         </div>
         <Switch on={auto} label="autoplay" onChange={() => { const v = !auto; setAuto(v); kanSetFlag(KAN_AUTOPLAY_KEY, v); }} />
+      </div>
+      <div className="flex items-center gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-semibold text-white">{ar ? 'الصوت مع التشغيل التلقائي' : 'Sound with autoplay'}</div>
+          <p className="text-xs text-gray-400 mt-0.5">{ar ? 'الصوت يشتغل مع الفيديو أو الريل تلقائيًا (لو المتصفح منعه بيشتغل صامت وتدوس لتشغيل الصوت).' : 'Autoplaying videos start with sound (if the browser blocks it they start muted).'}</p>
+        </div>
+        <Switch on={snd} label="autoplay sound" onChange={() => { const v = !snd; setSnd(v); try { localStorage.setItem('kix-autoplay-sound', v ? '1' : '0'); } catch { /* storage blocked */ } }} />
       </div>
       <div className="flex items-center gap-3">
         <div className="flex-1 min-w-0">
@@ -16060,6 +16213,84 @@ function InstallBanner() {
   );
 }
 
+// ============ Permissions (notifications, microphone, camera) ============
+type PermState = 'granted' | 'denied' | 'prompt' | 'unsupported';
+function usePerm(name: 'notifications' | 'microphone' | 'camera'): [PermState, () => Promise<void>] {
+  const [st, setSt] = useState<PermState>('prompt');
+  const refresh = useCallback(async () => {
+    try {
+      if (name === 'notifications') { setSt(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission === 'default' ? 'prompt' : (Notification.permission as PermState)); return; }
+      const r = await navigator.permissions.query({ name: name as unknown as PermissionName });
+      setSt(r.state as PermState);
+      r.onchange = () => setSt(r.state as PermState);
+    } catch { setSt('prompt'); }
+  }, [name]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  return [st, refresh];
+}
+function PermissionsPanel() {
+  const [pn, rn] = usePerm('notifications');
+  const [pm, rm] = usePerm('microphone');
+  const [pc, rc] = usePerm('camera');
+  const [help, setHelp] = useState(false);
+  const [testMsg, setTestMsg] = useState('');
+  const ask = async (kind: 'n' | 'm' | 'c') => {
+    try {
+      if (kind === 'n') { await enablePush(); await rn(); }
+      else {
+        const st = await navigator.mediaDevices.getUserMedia(kind === 'm' ? { audio: true } : { video: true });
+        st.getTracks().forEach(t => t.stop());
+        await (kind === 'm' ? rm() : rc());
+      }
+    } catch { await (kind === 'n' ? rn() : kind === 'm' ? rm() : rc()); }
+  };
+  const row = (Ic: React.ComponentType<{ size?: number; color?: string }>, title: string, sub: string, st: PermState, kind: 'n' | 'm' | 'c') => (
+    <div className="flex items-center gap-3 rounded-2xl bg-white/[0.04] px-3.5 py-3">
+      <span className="kix-grad w-9 h-9 rounded-xl flex items-center justify-center shrink-0"><Ic size={18} color="#ffffff" /></span>
+      <div className="min-w-0 flex-1">
+        <div className="text-white text-sm font-bold">{title}</div>
+        <div className="text-xs text-gray-400">{st === 'denied' ? 'محظور: فعّله من إعدادات الموقع/التطبيق في الجهاز' : sub}</div>
+      </div>
+      {st === 'granted'
+        ? <span className="shrink-0 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300">مسموح ✓</span>
+        : st === 'unsupported'
+          ? <span className="shrink-0 text-xs text-gray-500">غير مدعوم</span>
+          : <button onClick={() => void ask(kind)} className="shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold kix-grad text-white">{st === 'denied' ? 'إعادة المحاولة' : 'السماح'}</button>}
+    </div>
+  );
+  const popupTest = () => {
+    setTestMsg('اخرج من التطبيق دلوقتي (ارجع للشاشة الرئيسية أو افتح أي تطبيق تاني)، هيجيلك إشعار منبثق بعد 8 ثواني.');
+    window.setTimeout(() => {
+      void (async () => {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration(import.meta.env.BASE_URL as string);
+          await reg?.showNotification('KIX', { body: 'ده إشعار منبثق تجريبي 🔔 لو شفته فوق الشاشة يبقى كل حاجة تمام', tag: 'kix-popup-test', renotify: true, requireInteraction: true, vibrate: [200, 100, 200, 100, 200], icon: `${import.meta.env.BASE_URL as string}icon-192.png`, badge: `${import.meta.env.BASE_URL as string}badge-96.png`, dir: 'rtl', lang: 'ar' } as NotificationOptions);
+        } catch { setTestMsg('تعذّر عرض الإشعار. تأكد إن إذن الإشعارات مسموح.'); }
+      })();
+    }, 8000);
+  };
+  return (
+    <div className="space-y-2.5">
+      {row(Bell, 'الإشعارات', 'رسائل ومكالمات وتنبيهات حتى والتطبيق مقفول', pn, 'n')}
+      {row(Mic, 'الميكروفون', 'للمكالمات والرسائل الصوتية', pm, 'm')}
+      {row(Camera, 'الكاميرا', 'لمكالمات الفيديو والتصوير', pc, 'c')}
+      <button onClick={popupTest} className="w-full rounded-2xl bg-white/[0.04] px-3.5 py-3 text-start text-sm font-bold text-white flex items-center gap-3 active:scale-[0.99]">
+        <span className="kix-grad w-9 h-9 rounded-xl flex items-center justify-center shrink-0"><Bell size={18} color="#ffffff" /></span>
+        <span className="flex-1">اختبار الإشعار المنبثق (بعد 8 ثواني)</span>
+      </button>
+      {testMsg && <p className="text-xs text-cyan-300 px-1">{testMsg}</p>}
+      <button onClick={() => setHelp(h => !h)} className="w-full text-start text-xs font-bold text-gray-300 px-1 py-1 flex items-center gap-1">كيف أخلّي الإشعار ينزل فوق أي شاشة؟ <ChevronDown size={14} color="#fff" className={help ? 'rotate-180' : ''} /></button>
+      {help && (
+        <div className="rounded-2xl bg-white/[0.04] p-3.5 text-xs text-gray-300 leading-relaxed space-y-2">
+          <p><b className="text-white">أندرويد:</b> اضغط ضغطة طويلة على إشعار KIX ← الإعدادات ← اختر «عاجل / الظهور على الشاشة (Pop on screen)» وفعّل الصوت والاهتزاز. وبعدين من إعدادات الهاتف ← البطارية ← KIX ← «غير مقيّد» عشان الإشعارات متتأخرش.</p>
+          <p><b className="text-white">آيفون:</b> ثبّت KIX على الشاشة الرئيسية (مشاركة ← إضافة إلى الشاشة الرئيسية)، وبعدين الإعدادات ← الإشعارات ← KIX ← النمط «لافتات (Banners)» ← «دائم (Persistent)» وفعّل الصوت.</p>
+          <p><b className="text-white">كمبيوتر:</b> اسمح بالإشعارات للموقع من أيقونة القفل بجانب العنوان، وتأكد إن وضع «عدم الإزعاج» مقفول.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ============ Notifications & sound settings ============
 function NotificationSettings() {
   const supported = pushSupported();
@@ -16111,6 +16342,7 @@ function NotificationSettings() {
   return (
     <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 mb-4 space-y-4">
       <h3 className="font-bold text-white">الإشعارات والصوت</h3>
+      <PermissionsPanel />
 
       <div className="flex items-center justify-between gap-3">
         <div>
@@ -16754,7 +16986,7 @@ function ExtraSettings() {
   );
 }
 function ReelsSoundSetting() {
-  const [on, setOn] = useState(() => { try { return localStorage.getItem('kix-reels-sound') === '1'; } catch { return false; } });
+  const [on, setOn] = useState(() => { try { return localStorage.getItem('kix-reels-sound') !== '0'; } catch { return true; } });
   const flip = () => { const n = !on; setOn(n); try { localStorage.setItem('kix-reels-sound', n ? '1' : '0'); } catch { /* storage blocked */ } };
   return (
     <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 mb-4 flex items-center justify-between gap-4">
@@ -16770,11 +17002,12 @@ function ReelsSoundSetting() {
 }
 
 // ============ Settings hub: every area is a section with its own features; new features plug into a section ============
+const SET_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = { '🎨': Palette, '👤': Users, '🔒': LockIcon, '🎬': Film, '🔔': Bell, '🌿': Eye, '✨': Wand2, '⚡': Gauge, '📱': Settings };
 function SettingsSection({ id, emoji, title, sub, open, onToggle, children }: { id: string; emoji: string; title: string; sub: string; open: boolean; onToggle: (id: string) => void; children: React.ReactNode }) {
   return (
     <section className="rounded-2xl bg-gray-900/80 border border-white/[0.07] overflow-hidden">
       <button type="button" onClick={() => onToggle(id)} aria-expanded={open} className="w-full flex items-center gap-3 px-4 py-3.5 text-start active:bg-white/5">
-        <span className="w-10 h-10 rounded-xl bg-white/[0.07] flex items-center justify-center text-[20px] shrink-0">{emoji}</span>
+        <span className="kix-grad w-10 h-10 rounded-xl flex items-center justify-center shrink-0">{(() => { const Ic = SET_ICONS[emoji]; return Ic ? <Ic size={21} color="#ffffff" strokeWidth={2.2} /> : <span className="text-[20px]">{emoji}</span>; })()}</span>
         <span className="min-w-0 flex-1"><span className="block text-[15px] font-bold text-white">{title}</span><span className="block text-xs text-gray-400 truncate">{sub}</span></span>
         <ChevronDown size={18} className={`text-gray-400 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
       </button>
@@ -16840,6 +17073,25 @@ function DataSettings() {
   );
 }
 
+function BubbleStyleSetting() {
+  const [st, setSt] = useState<string>(() => { try { return localStorage.getItem('kix-bubble') || 'classic'; } catch { return 'classic'; } });
+  const pick = (k: string) => { setSt(k); try { localStorage.setItem('kix-bubble', k); } catch { /* storage blocked */ } if (k === 'classic') document.documentElement.removeAttribute('data-bubble'); else document.documentElement.setAttribute('data-bubble', k); };
+  const opts: [string, string][] = [['classic', 'متدرّج'], ['solid', 'لون واحد'], ['soft', 'دائري ناعم']];
+  return (
+    <div className="rounded-2xl bg-white/[0.04] p-3.5">
+      <div className="text-white font-bold text-[14.5px] mb-2">شكل الرسائل في الشات</div>
+      <div className="flex gap-2">
+        {opts.map(([k, l]) => (
+          <button key={k} onClick={() => pick(k)} aria-pressed={st === k} className={`flex-1 py-2 rounded-xl text-xs font-bold ${st === k ? 'kix-grad text-white' : 'bg-white/10 text-gray-200'}`}>{l}</button>
+        ))}
+      </div>
+      <div data-bubble={st === 'classic' ? undefined : st} className="mt-3 space-y-1.5">
+        <div className="flex justify-end"><span className="kix-b-mine bg-gradient-to-r from-violet-600 to-violet-500 text-white px-3.5 py-2 text-sm rounded-2xl rounded-bl-sm">أهلاً 👋 ده شكل رسايلك</span></div>
+        <div className="flex justify-start"><span className="kix-b-their bg-gray-800 text-gray-200 px-3.5 py-2 text-sm rounded-2xl rounded-br-sm">وده شكل رسايل التاني</span></div>
+      </div>
+    </div>
+  );
+}
 function AutoThemeRow() {
   const [on, setOn] = useState(() => { try { return localStorage.getItem('kix-auto-theme') === '1'; } catch { return false; } });
   return (
@@ -16937,6 +17189,7 @@ function SettingsTab({ currentUser, setUsers }: {
             </button>
           ))}
         </div>
+        <BubbleStyleSetting />
         <AutoThemeRow />
         <ExtraSettings />
       </SettingsSection>
@@ -19769,7 +20022,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     if (!prev) return;
     for (const [id, st] of cur) { const was = prev.get(id); if (st === 'r' && (was === 'p' || was === 'w')) { setOpenGid(o => o ?? id); break; } }
   }, [games, gTick]);
-  const bg = conversation?.background;
+  const bg = conversation?.background ?? kixDefBg;
   const [bgSrc, setBgSrc] = useState<string | null>(() => (bg?.type === 'image' ? ((bg.key && bgMem.get(bg.key)) || bg.value) : null));
   useEffect(() => {
     if (bg?.type !== 'image') { setBgSrc(null); return; }
@@ -20033,6 +20286,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
       const convId = await ensureConversation();
       const ids = all ? Array.from(new Set([convId, ...allConvIds])) : [convId];
       setConversations(prev => prev.map(c => (ids.includes(c.id) ? { ...c, background: newBg } : c)));
+      if (all) { try { localStorage.setItem(KIX_DEF_BG_KEY, JSON.stringify({ type: newBg.type, value: newBg.value })); } catch { /* storage blocked */ } kixDefBg = newBg; }
       await Promise.all(ids.map(id => saveBackground(id, newBg.type, newBg.value)));
     } catch (e) {
       console.error(e);
@@ -20053,6 +20307,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
       const ids = all ? Array.from(new Set([convId, ...allConvIds])) : [convId];
       const local = URL.createObjectURL(blob);
       setConversations(prev => prev.map(c => (ids.includes(c.id) ? { ...c, background: { type: 'image', value: local } } : c)));
+      if (all) { try { localStorage.setItem(KIX_DEF_BG_KEY, JSON.stringify({ type: 'image', value: `storage:${path}` })); } catch { /* storage blocked */ } kixDefBg = { type: 'image', value: local }; }
       await Promise.all(ids.map(id => saveBackground(id, 'image', `storage:${path}`)));
     } catch (e) {
       console.error(e);
@@ -20315,8 +20570,8 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                   className={`relative select-none touch-pan-y max-w-full [overflow-wrap:anywhere] px-4 py-2.5 rounded-2xl cursor-pointer transition-shadow ${highlightId === msg.id ? 'ring-2 ring-cyan-400' : ''} ${sel?.includes(msg.id) ? 'ring-2 ring-white brightness-110' : ''} ${
                     isStickerName(msg.media?.name) && !msg.text ? 'bg-transparent !p-0'
                     : isMine
-                      ? 'bg-gradient-to-r from-violet-600 to-violet-500 text-white rounded-bl-sm'
-                      : 'bg-gray-800 text-gray-200 rounded-br-sm'
+                      ? 'kix-b-mine bg-gradient-to-r from-violet-600 to-violet-500 text-white rounded-bl-sm'
+                      : 'kix-b-their bg-gray-800 text-gray-200 rounded-br-sm'
                   }`}
                 >
                   {coinMsgId === msg.id && <CoinBurst size="sm" />}
