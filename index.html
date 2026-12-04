@@ -110,7 +110,6 @@
       (function () {
         var de = document.documentElement;
         var get = function (k, d) { try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } };
-        if (get('kix-no-reels', '0') === '1') de.setAttribute('data-no-reels', '1');
         if (get('kix-reduce-motion', '0') === '1') de.setAttribute('data-reduce-motion', '1');
         var f = get('kix-font', 'm'); if (f === 's' || f === 'l') de.setAttribute('data-font', f);
         window.addEventListener('DOMContentLoaded', function () {
@@ -136,6 +135,89 @@
           var imgs = n.tagName === 'IMG' ? [n] : (n.querySelectorAll ? [].slice.call(n.querySelectorAll('img')) : []);
           imgs.forEach(function (i) { if (!i.hasAttribute('loading')) i.setAttribute('loading', 'lazy'); });
         }); }); }).observe(document.documentElement, { childList: true, subtree: true });
+      })();
+    </script>
+    <script>
+      // Stability: safe (read-only) requests to the backend retry on a weak connection and never hang forever.
+      (function () {
+        var host = 'evwcnzactameedcuoxmr.supabase.co';
+        var native = window.fetch.bind(window);
+        var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+        window.fetch = function (input, init) {
+          try {
+            var url = typeof input === 'string' ? input : (input && input.url) || '';
+            var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            if (url.indexOf(host) === -1 || method !== 'GET' || /\/realtime\/|\/storage\/v1\/object\//.test(url) || (init && init.signal)) return native(input, init);
+            var attempt = function (n) {
+              var ctl = new AbortController();
+              var t = setTimeout(function () { ctl.abort(); }, 20000);
+              return native(input, Object.assign({}, init || {}, { signal: ctl.signal })).then(function (res) {
+                clearTimeout(t);
+                if (res.status >= 500 && n < 2) return wait(400 * (n + 1)).then(function () { return attempt(n + 1); });
+                return res;
+              }, function (err) {
+                clearTimeout(t);
+                if (n < 2 && navigator.onLine !== false) return wait(400 * (n + 1)).then(function () { return attempt(n + 1); });
+                throw err;
+              });
+            };
+            return attempt(0);
+          } catch (e) { return native(input, init); }
+        };
+      })();
+    </script>
+    <script>
+      // Digital wellbeing: time spent today (visible time only) + an optional break reminder. All local, nothing is sent.
+      (function () {
+        var get = function (k, d) { try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } };
+        var set = function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} };
+        if (get('kix-calm', '0') === '1') document.documentElement.setAttribute('data-calm', '1');
+        var day = function () { return 'kix-usage-' + new Date().toISOString().slice(0, 10); };
+        var sinceBreak = 0;
+        setInterval(function () {
+          if (document.visibilityState !== 'visible') return;
+          set(day(), String((Number(get(day(), '0')) || 0) + 5));
+          sinceBreak += 5;
+          var every = Number(get('kix-break-min', '0')) || 0;
+          if (every > 0 && sinceBreak >= every * 60) {
+            sinceBreak = 0;
+            var el = document.getElementById('kix-break');
+            if (!el) {
+              el = document.createElement('div'); el.id = 'kix-break';
+              el.innerHTML = '<span>⏳ بقالك فترة بتتصفح. خد استراحة قصيرة وريّح عينيك 👀</span><button type="button">تمام</button>';
+              el.querySelector('button').addEventListener('click', function () { el.className = ''; });
+              document.body.appendChild(el);
+            }
+            el.className = 'on';
+          }
+        }, 5000);
+      })();
+    </script>
+    <script>
+      // Stability: after an app update an old tab may ask for a file that no longer exists. Reload once (never in a loop) to get the new version.
+      (function () {
+        var tryReload = function () {
+          try {
+            var last = Number(sessionStorage.getItem('kix-heal') || '0');
+            if (Date.now() - last < 60000) return;
+            sessionStorage.setItem('kix-heal', String(Date.now()));
+          } catch (e) {}
+          location.reload();
+        };
+        window.addEventListener('vite:preloadError', function (e) { if (e && e.preventDefault) e.preventDefault(); tryReload(); });
+        window.addEventListener('error', function (e) {
+          var m = String((e && e.message) || '');
+          if (/Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed/i.test(m)) tryReload();
+        });
+        // If the app code never starts (very slow network), offer a retry instead of an endless spinner.
+        window.setTimeout(function () {
+          var r = document.getElementById('root');
+          if (r && r.querySelector('.kix-splash')) {
+            var b = document.createElement('button'); b.textContent = 'إعادة المحاولة';
+            b.setAttribute('style', 'position:fixed;left:50%;bottom:18%;transform:translateX(-50%);padding:10px 22px;border-radius:999px;border:0;background:#6a5fd6;color:#fff;font:600 15px sans-serif');
+            b.onclick = function () { location.reload(); }; r.appendChild(b);
+          }
+        }, 12000);
       })();
     </script>
     <script type="module" src="/main.tsx"></script>

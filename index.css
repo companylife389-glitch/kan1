@@ -9,10 +9,10 @@
   --color-gray-400: #b3b3d6;
   --color-gray-500: #9a9ac0;
   --color-gray-600: #4f4f75;
-  --color-gray-700: #35355a;
-  --color-gray-800: #23233f;
-  --color-gray-900: #15152b;
-  --color-gray-950: #0b0b1a;
+  --color-gray-700: #353960;
+  --color-gray-800: #26294b;
+  --color-gray-900: #1a1c34;
+  --color-gray-950: #111226;
 }
 
 html {
@@ -21,8 +21,9 @@ html {
 }
 
 :root {
-  --kan-glow-a: rgba(124, 58, 237, 0.20);
-  --kan-glow-b: rgba(6, 182, 212, 0.11);
+  --color-white: #eceef8; /* soft white: easier on the eyes than pure #fff */
+  --kan-glow-a: rgba(124, 92, 220, 0.12);
+  --kan-glow-b: rgba(63, 166, 196, 0.07);
 }
 
 body {
@@ -81,8 +82,8 @@ textarea:focus {
 }
 .kan-fab {
   position: relative;
-  background: linear-gradient(135deg, #7c3aed, #06b6d4);
-  box-shadow: 0 6px 18px rgba(6, 182, 212, 0.35);
+  background: linear-gradient(135deg, #6a5fd6, #3fa6c4);
+  box-shadow: 0 6px 16px rgba(63, 166, 196, 0.22);
   animation: kan-float 3s ease-in-out infinite;
   will-change: transform;
 }
@@ -91,13 +92,13 @@ textarea:focus {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(135deg, #7c3aed, #06b6d4);
+  background: linear-gradient(135deg, #6a5fd6, #3fa6c4);
   z-index: -1;
   animation: kan-ring 2.4s ease-out infinite;
   pointer-events: none;
 }
 .kan-gradient-text {
-  background: linear-gradient(90deg, #a78bfa, #22d3ee);
+  background: linear-gradient(90deg, #a79bf0, #77cde0);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -263,8 +264,8 @@ html, body { touch-action: pan-x pan-y; }
 .kix-force-dark {
   --color-white: #ffffff;
   --color-gray-50: #f5f5fb; --color-gray-100: #ebebf6; --color-gray-200: #d9d9ee; --color-gray-300: #cfcfe6;
-  --color-gray-400: #b3b3d6; --color-gray-500: #9a9ac0; --color-gray-600: #4f4f75; --color-gray-700: #35355a;
-  --color-gray-800: #23233f; --color-gray-900: #15152b; --color-gray-950: #0b0b1a;
+  --color-gray-400: #b3b3d6; --color-gray-500: #9a9ac0; --color-gray-600: #4f4f75; --color-gray-700: #353960;
+  --color-gray-800: #26294b; --color-gray-900: #1a1c34; --color-gray-950: #111226;
   --color-violet-100: #ede9fe; --color-violet-200: #ddd6fe; --color-violet-300: #c4b5fd; --color-violet-400: #a78bfa; --color-violet-500: #8b5cf6;
   --color-cyan-300: #67e8f9; --color-cyan-400: #22d3ee; --color-fuchsia-300: #f0abfc; --color-fuchsia-400: #e879f9;
   --color-emerald-300: #6ee7b7; --color-emerald-400: #34d399; --color-emerald-500: #10b981; --color-green-400: #4ade80;
@@ -355,7 +356,7 @@ html[data-theme='kan'] {
   --color-gray-950: #12122b; --color-gray-900: #1a1a38; --color-gray-800: #25254a; --color-gray-700: #33335c;
   --kan-glow-a: rgba(124, 58, 237, 0.26); --kan-glow-b: rgba(6, 182, 212, 0.15);
 }
-html[data-theme='kan'] .kix-bottom-nav { background-color: rgba(18, 18, 43, 0.94) !important; }
+html[data-theme='kan'] .kix-bottom-nav { background-color: rgba(23, 25, 50, 0.94) !important; }
 
 /* Bottom bar: calmer neon, soft separation. */
 .kix-bottom-nav { border-top-color: rgba(255, 255, 255, 0.07) !important; box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.22) !important; }
@@ -377,7 +378,6 @@ html[data-theme='light'] .seg-btn { color: #4b4b66; }
 html .kix-prof { backdrop-filter: none; }
 
 /* Personal settings (Settings > extra options). */
-html[data-no-reels] [data-tab='reels'] { display: none !important; }
 html[data-reduce-motion] *, html[data-reduce-motion] *::before, html[data-reduce-motion] *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 html[data-font='s'] { font-size: 14.5px; }
 html[data-font='l'] { font-size: 18px; }
@@ -406,7 +406,7 @@ html[data-theme='light'] .post-card { background: #ffffff !important; box-shadow
 
 /* 3) Calmer, eye-friendly colours in every theme (less neon, lower glow). */
 .kix-grad { background: linear-gradient(135deg, #6a5fd6, #4a86d6 62%, #3fa6c4) !important; }
-html[data-theme='kan'] { --kan-glow-a: rgba(124, 58, 237, 0.16); --kan-glow-b: rgba(6, 182, 212, 0.09); }
+html[data-theme='kan'] { --kan-glow-a: rgba(124, 92, 220, 0.10); --kan-glow-b: rgba(63, 166, 196, 0.06); }
 html:not([data-theme='light']) [class~='bg-violet-600'] { background-color: #6a5fd4; }
 html:not([data-theme='light']) [class~='bg-violet-500'] { background-color: #7a70de; }
 html:not([data-theme='light']) [class~='text-cyan-300'], html:not([data-theme='light']) [class~='text-cyan-400'] { color: #7fd4e6; }
@@ -418,3 +418,128 @@ html:not([data-theme='light']) .shadow-lg { --tw-shadow-color: rgba(76, 70, 150,
 
 /* 4) Tab swipe: the page follows the finger, so it must not fight the browser's own gestures. */
 main.kan-enter { touch-action: pan-y; }
+
+
+/* ===== Calm light-on-dark text; the light theme keeps true white ===== */
+html[data-theme='light'] { --color-white: #ffffff; }
+
+/* ===== Extra themes (dark, same structure as KIX Theme; only shades + accent change) ===== */
+html[data-theme='ocean'] { --color-gray-950: #0d1a24; --color-gray-900: #12232f; --color-gray-800: #1b3140; --color-gray-700: #28485c; --kan-glow-a: #38bdf81f; --kan-glow-b: #2dd4bf14; }
+html[data-theme='ocean'] .kix-bottom-nav, html[data-theme='ocean'] header { background-color: #16212df0 !important; }
+html[data-theme='ocean'] .kix-grad, html[data-theme='ocean'] .kan-fab, html[data-theme='ocean'] .kan-fab::after { background: linear-gradient(135deg, #4aa8d8, #2dd4bfcc) !important; }
+html[data-theme='ocean'] [class~='bg-violet-600'], html[data-theme='ocean'] [class~='bg-violet-500'] { background-color: #4aa8d8; }
+html[data-theme='ocean'] [class~='text-cyan-300'], html[data-theme='ocean'] [class~='text-cyan-400'] { color: #7fd8ee; }
+html[data-theme='ocean'] .post-card { background: #12232f !important; }
+html[data-theme='ocean'] .kan-gradient-text { background: linear-gradient(90deg, #7fd8ee, #2dd4bf); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='ocean'] .kan-chip-on { background: #4aa8d838; color: #fff; }
+html[data-theme='forest'] { --color-gray-950: #0f1a15; --color-gray-900: #15241d; --color-gray-800: #1e3429; --color-gray-700: #2c4a3b; --kan-glow-a: #34d3991f; --kan-glow-b: #a3e63514; }
+html[data-theme='forest'] .kix-bottom-nav, html[data-theme='forest'] header { background-color: #14201af0 !important; }
+html[data-theme='forest'] .kix-grad, html[data-theme='forest'] .kan-fab, html[data-theme='forest'] .kan-fab::after { background: linear-gradient(135deg, #4fae86, #a3e635cc) !important; }
+html[data-theme='forest'] [class~='bg-violet-600'], html[data-theme='forest'] [class~='bg-violet-500'] { background-color: #4fae86; }
+html[data-theme='forest'] [class~='text-cyan-300'], html[data-theme='forest'] [class~='text-cyan-400'] { color: #8fdcb6; }
+html[data-theme='forest'] .post-card { background: #15241d !important; }
+html[data-theme='forest'] .kan-gradient-text { background: linear-gradient(90deg, #8fdcb6, #a3e635); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='forest'] .kan-chip-on { background: #4fae8638; color: #fff; }
+html[data-theme='sunset'] { --color-gray-950: #1b1416; --color-gray-900: #271b1d; --color-gray-800: #382729; --color-gray-700: #503a3c; --kan-glow-a: #fb923c1f; --kan-glow-b: #f472b614; }
+html[data-theme='sunset'] .kix-bottom-nav, html[data-theme='sunset'] header { background-color: #21191bf0 !important; }
+html[data-theme='sunset'] .kix-grad, html[data-theme='sunset'] .kan-fab, html[data-theme='sunset'] .kan-fab::after { background: linear-gradient(135deg, #d4805a, #f472b6cc) !important; }
+html[data-theme='sunset'] [class~='bg-violet-600'], html[data-theme='sunset'] [class~='bg-violet-500'] { background-color: #d4805a; }
+html[data-theme='sunset'] [class~='text-cyan-300'], html[data-theme='sunset'] [class~='text-cyan-400'] { color: #f2b48f; }
+html[data-theme='sunset'] .post-card { background: #271b1d !important; }
+html[data-theme='sunset'] .kan-gradient-text { background: linear-gradient(90deg, #f2b48f, #f472b6); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='sunset'] .kan-chip-on { background: #d4805a38; color: #fff; }
+html[data-theme='rose'] { --color-gray-950: #1a1319; --color-gray-900: #261b25; --color-gray-800: #382737; --color-gray-700: #4f3a4d; --kan-glow-a: #f472b61f; --kan-glow-b: #c084fc14; }
+html[data-theme='rose'] .kix-bottom-nav, html[data-theme='rose'] header { background-color: #20171ff0 !important; }
+html[data-theme='rose'] .kix-grad, html[data-theme='rose'] .kan-fab, html[data-theme='rose'] .kan-fab::after { background: linear-gradient(135deg, #cf6fa0, #c084fccc) !important; }
+html[data-theme='rose'] [class~='bg-violet-600'], html[data-theme='rose'] [class~='bg-violet-500'] { background-color: #cf6fa0; }
+html[data-theme='rose'] [class~='text-cyan-300'], html[data-theme='rose'] [class~='text-cyan-400'] { color: #eeaccd; }
+html[data-theme='rose'] .post-card { background: #261b25 !important; }
+html[data-theme='rose'] .kan-gradient-text { background: linear-gradient(90deg, #eeaccd, #c084fc); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='rose'] .kan-chip-on { background: #cf6fa038; color: #fff; }
+html[data-theme='graphite'] { --color-gray-950: #141416; --color-gray-900: #1c1c1f; --color-gray-800: #2a2a2e; --color-gray-700: #3d3d43; --kan-glow-a: #9ca3af1f; --kan-glow-b: #d1d5db14; }
+html[data-theme='graphite'] .kix-bottom-nav, html[data-theme='graphite'] header { background-color: #18181bf0 !important; }
+html[data-theme='graphite'] .kix-grad, html[data-theme='graphite'] .kan-fab, html[data-theme='graphite'] .kan-fab::after { background: linear-gradient(135deg, #8b8fa0, #d1d5dbcc) !important; }
+html[data-theme='graphite'] [class~='bg-violet-600'], html[data-theme='graphite'] [class~='bg-violet-500'] { background-color: #8b8fa0; }
+html[data-theme='graphite'] [class~='text-cyan-300'], html[data-theme='graphite'] [class~='text-cyan-400'] { color: #c9ccd6; }
+html[data-theme='graphite'] .post-card { background: #1c1c1f !important; }
+html[data-theme='graphite'] .kan-gradient-text { background: linear-gradient(90deg, #c9ccd6, #d1d5db); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='graphite'] .kan-chip-on { background: #8b8fa038; color: #fff; }
+html[data-theme='midnight'] { --color-gray-950: #0a0f1e; --color-gray-900: #101830; --color-gray-800: #18234a; --color-gray-700: #25346a; --kan-glow-a: #6366f11f; --kan-glow-b: #22d3ee14; }
+html[data-theme='midnight'] .kix-bottom-nav, html[data-theme='midnight'] header { background-color: #0e1528f0 !important; }
+html[data-theme='midnight'] .kix-grad, html[data-theme='midnight'] .kan-fab, html[data-theme='midnight'] .kan-fab::after { background: linear-gradient(135deg, #6b74e0, #22d3eecc) !important; }
+html[data-theme='midnight'] [class~='bg-violet-600'], html[data-theme='midnight'] [class~='bg-violet-500'] { background-color: #6b74e0; }
+html[data-theme='midnight'] [class~='text-cyan-300'], html[data-theme='midnight'] [class~='text-cyan-400'] { color: #8fa4f2; }
+html[data-theme='midnight'] .post-card { background: #101830 !important; }
+html[data-theme='midnight'] .kan-gradient-text { background: linear-gradient(90deg, #8fa4f2, #22d3ee); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='midnight'] .kan-chip-on { background: #6b74e038; color: #fff; }
+
+/* Data saver / calm mode flags (set from Settings) */
+html[data-calm] .kan-fab, html[data-calm] .kan-fab::after { animation: none !important; }
+html[data-calm] .animate-pulse { animation: none !important; }
+#kix-break { position: fixed; z-index: 99999; inset-inline: 12px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); padding: 12px 14px; border-radius: 16px; background: rgba(36, 40, 74, 0.96); color: #eceef8; font-size: 13.5px; display: none; align-items: center; justify-content: space-between; gap: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+#kix-break.on { display: flex; }
+#kix-break button { background: #6a5fd6; color: #fff; border: 0; border-radius: 999px; padding: 6px 14px; font-weight: 700; }
+
+
+/* ===== Round 3: no white line anywhere; every tab paints its own edges ===== */
+:root { --kix-tab-bg: #12122b; }
+html[data-theme='kan'][data-tab='reels'] { --kix-tab-bg: #000000; }
+html[data-theme='kan'][data-tab='videos'] { --kix-tab-bg: #0e0e22; }
+html[data-theme='kan'][data-tab='profile'] { --kix-tab-bg: #15122f; }
+html[data-theme='kan'][data-tab='market'] { --kix-tab-bg: #0f1d2c; }
+html[data-theme='kan'][data-tab='messages'] { --kix-tab-bg: #11142e; }
+html[data-theme='kan'][data-tab='search'] { --kix-tab-bg: #12122b; }
+html[data-theme='kan'][data-tab='notifications'] { --kix-tab-bg: #141230; }
+html[data-theme='kan'][data-tab='settings'] { --kix-tab-bg: #101028; }
+html[data-theme='dark'] { --kix-tab-bg: #101015; }
+html[data-theme='light'] { --kix-tab-bg: #f3f3f7; }
+html, html[data-theme] { background-color: var(--kix-tab-bg) !important; }
+header, nav { border-top-width: 0 !important; border-bottom-width: 0 !important; box-shadow: none; }
+header { border-bottom: 0 !important; background-color: var(--kix-tab-bg) !important; }
+html[data-theme] .kix-bottom-nav { background-color: var(--kix-tab-bg) !important; }
+.kix-bottom-nav .kan-fab { box-shadow: 0 6px 18px rgba(99, 102, 241, 0.32) !important; }
+/* The strip under the bottom bar (home-indicator / gesture area) is the same colour as the tab, with 1px overlap so no hairline can show. */
+body::after { content: ''; position: fixed; left: 0; right: 0; bottom: 0; height: calc(env(safe-area-inset-bottom, 0px) + 1px); background: var(--kix-tab-bg); z-index: 49; pointer-events: none; }
+
+/* ===== New themes (colour-psychology based: calm teal for focus, warm low-blue-light tones for night, soft violet for creativity, cosy brown for comfort, coral for social energy) ===== */
+html[data-theme='aurora'] { --color-gray-950: #0b1a1c; --color-gray-900: #10262a; --color-gray-800: #183338; --color-gray-700: #25474d; --kan-glow-a: #2dd4bf1f; --kan-glow-b: #86efac14; }
+html[data-theme='aurora'] .kix-bottom-nav, html[data-theme='aurora'] header { background-color: #0f2023 !important; }
+html[data-theme='aurora'] .kix-grad, html[data-theme='aurora'] .kan-fab, html[data-theme='aurora'] .kan-fab::after { background: linear-gradient(135deg, #2bb7a7, #7ddc9a) !important; }
+html[data-theme='aurora'] [class~='bg-violet-600'], html[data-theme='aurora'] [class~='bg-violet-500'] { background-color: #2bb7a7; }
+html[data-theme='aurora'] [class~='text-cyan-300'], html[data-theme='aurora'] [class~='text-cyan-400'] { color: #8be8d8; }
+html[data-theme='aurora'] .post-card { background: #10262a !important; }
+html[data-theme='aurora'] .kan-gradient-text { background: linear-gradient(90deg, #8be8d8, #86efac); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='aurora'] .kan-chip-on { background: #2bb7a738; color: #fff; }
+html[data-theme='ember'] { --color-gray-950: #1a1410; --color-gray-900: #241b15; --color-gray-800: #33261c; --color-gray-700: #4d3a2a; --kan-glow-a: #f59e0b1c; --kan-glow-b: #fb923c12; }
+html[data-theme='ember'] .kix-bottom-nav, html[data-theme='ember'] header { background-color: #20170fe6 !important; }
+html[data-theme='ember'] .kix-grad, html[data-theme='ember'] .kan-fab, html[data-theme='ember'] .kan-fab::after { background: linear-gradient(135deg, #e0903f, #e8c06a) !important; }
+html[data-theme='ember'] [class~='bg-violet-600'], html[data-theme='ember'] [class~='bg-violet-500'] { background-color: #e0903f; }
+html[data-theme='ember'] [class~='text-cyan-300'], html[data-theme='ember'] [class~='text-cyan-400'] { color: #f2c98a; }
+html[data-theme='ember'] .post-card { background: #241b15 !important; }
+html[data-theme='ember'] .kan-gradient-text { background: linear-gradient(90deg, #f2c98a, #e8c06a); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='ember'] .kan-chip-on { background: #e0903f38; color: #fff; }
+html[data-theme='lavender'] { --color-gray-950: #15131f; --color-gray-900: #1d1a2b; --color-gray-800: #2a2640; --color-gray-700: #3d3860; --kan-glow-a: #a78bfa1f; --kan-glow-b: #e879f914; }
+html[data-theme='lavender'] .kix-bottom-nav, html[data-theme='lavender'] header { background-color: #1a1727 !important; }
+html[data-theme='lavender'] .kix-grad, html[data-theme='lavender'] .kan-fab, html[data-theme='lavender'] .kan-fab::after { background: linear-gradient(135deg, #a58bf0, #e0a3f0) !important; }
+html[data-theme='lavender'] [class~='bg-violet-600'], html[data-theme='lavender'] [class~='bg-violet-500'] { background-color: #a58bf0; }
+html[data-theme='lavender'] [class~='text-cyan-300'], html[data-theme='lavender'] [class~='text-cyan-400'] { color: #cdbcff; }
+html[data-theme='lavender'] .post-card { background: #1d1a2b !important; }
+html[data-theme='lavender'] .kan-gradient-text { background: linear-gradient(90deg, #cdbcff, #e0a3f0); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='lavender'] .kan-chip-on { background: #a58bf038; color: #fff; }
+html[data-theme='mocha'] { --color-gray-950: #17120f; --color-gray-900: #211a16; --color-gray-800: #2f251f; --color-gray-700: #483a31; --kan-glow-a: #d6a77a1a; --kan-glow-b: #a1887f12; }
+html[data-theme='mocha'] .kix-bottom-nav, html[data-theme='mocha'] header { background-color: #1d1612 !important; }
+html[data-theme='mocha'] .kix-grad, html[data-theme='mocha'] .kan-fab, html[data-theme='mocha'] .kan-fab::after { background: linear-gradient(135deg, #c08a62, #e5c9a0) !important; }
+html[data-theme='mocha'] [class~='bg-violet-600'], html[data-theme='mocha'] [class~='bg-violet-500'] { background-color: #c08a62; }
+html[data-theme='mocha'] [class~='text-cyan-300'], html[data-theme='mocha'] [class~='text-cyan-400'] { color: #e5c9a0; }
+html[data-theme='mocha'] .post-card { background: #211a16 !important; }
+html[data-theme='mocha'] .kan-gradient-text { background: linear-gradient(90deg, #e5c9a0, #f0dcc0); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='mocha'] .kan-chip-on { background: #c08a6238; color: #fff; }
+html[data-theme='coral'] { --color-gray-950: #1a1216; --color-gray-900: #261a20; --color-gray-800: #36252d; --color-gray-700: #523a45; --kan-glow-a: #ff7a6b1f; --kan-glow-b: #ffb36b14; }
+html[data-theme='coral'] .kix-bottom-nav, html[data-theme='coral'] header { background-color: #22171d !important; }
+html[data-theme='coral'] .kix-grad, html[data-theme='coral'] .kan-fab, html[data-theme='coral'] .kan-fab::after { background: linear-gradient(135deg, #ff7a6b, #ffb36b) !important; }
+html[data-theme='coral'] [class~='bg-violet-600'], html[data-theme='coral'] [class~='bg-violet-500'] { background-color: #ff7a6b; }
+html[data-theme='coral'] [class~='text-cyan-300'], html[data-theme='coral'] [class~='text-cyan-400'] { color: #ffb0a5; }
+html[data-theme='coral'] .post-card { background: #261a20 !important; }
+html[data-theme='coral'] .kan-gradient-text { background: linear-gradient(90deg, #ffb0a5, #ffc48a); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-theme='coral'] .kan-chip-on { background: #ff7a6b38; color: #fff; }
+

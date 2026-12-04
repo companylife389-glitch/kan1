@@ -1,7 +1,8 @@
 // KIX service worker: shows chat notifications when the app is closed or in the background.
 const STATIC_CACHE = 'kix-static-v1'; // the app's own built files (their names change with every update)
 const IMG_CACHE = 'kix-img-v1'; // sticker / emoji pictures from the CDN
-const KEEP = [STATIC_CACHE, IMG_CACHE];
+const MKT_CACHE = 'kix-market-v1'; // product / brand pictures from the market bucket (file names are unique, so they never change)
+const KEEP = [STATIC_CACHE, IMG_CACHE, MKT_CACHE];
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
   const keys = await caches.keys();
@@ -167,6 +168,23 @@ self.addEventListener('fetch', (event) => {
       const res = await fetch(req);
       if (res.ok && res.type === 'basic') cache.put(req, res.clone());
       return res;
+    })());
+    return;
+  }
+
+  // Market pictures (stale-while-revalidate is unnecessary: each upload has its own unique name).
+  if (url.hostname.endsWith('.supabase.co') && url.pathname.includes('/storage/v1/object/public/market/')) {
+    event.respondWith((async () => {
+      const cache = await caches.open(MKT_CACHE);
+      const hit = await cache.match(url.href);
+      if (hit) return hit;
+      try {
+        const res = await fetch(req);
+        if (res.ok && (res.type === 'basic' || res.type === 'cors')) { cache.put(url.href, res.clone()); trim(MKT_CACHE, 160); }
+        return res;
+      } catch (e) {
+        return fetch(req);
+      }
     })());
     return;
   }
