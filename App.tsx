@@ -1089,6 +1089,16 @@ const STATIC_LOGO = `${import.meta.env.BASE_URL as string}icon-192.png`;
 let LOGO_URL = (() => { try { return themedLogoUrl(localStorage.getItem('kan-theme') || 'kan'); } catch { return STATIC_LOGO; } })();
 // Notifications need a PNG (the SVG logo is not accepted there).
 const notifIcon = () => themedPngUrl() || STATIC_LOGO;
+// A message made only of emoji is shown big (like the big emoji in other chat apps).
+const EMOJI_ONLY_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200d|\ufe0f|\u20e3)+$/u;
+function emojiOnlyStyle(text?: string | null): React.CSSProperties | undefined {
+  const t = (text ?? '').replace(/\s/g, '');
+  if (!t || t.length > 48 || !EMOJI_ONLY_RE.test(t)) return undefined;
+  const n = [...t].filter(ch => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(ch)).length;
+  if (n === 0 || n > 8) return undefined;
+  return { fontSize: n === 1 ? 64 : n <= 3 ? 52 : n <= 5 ? 40 : 32, lineHeight: 1.15 };
+}
+
 
 // ============ Video player (with a fallback when the device cannot play the file) ============
 function fmtClock(t: number): string {
@@ -1100,6 +1110,14 @@ function fmtClock(t: number): string {
 }
 
 const PLAYER_SPEEDS = [1, 1.25, 1.5, 1.75, 2, 0.5, 0.75];
+
+// One sound setting for every video in the home feed: mute one and all of them are muted (and the other way round).
+const feedSoundListeners = new Set<() => void>();
+const feedSoundOn = () => { try { return localStorage.getItem('kix-autoplay-sound') !== '0'; } catch { return true; } };
+function setFeedSound(on: boolean) {
+  try { localStorage.setItem('kix-autoplay-sound', on ? '1' : '0'); } catch { /* storage blocked */ }
+  feedSoundListeners.forEach(f => f());
+}
 
 // KIX video player: big play button, double-tap to skip 10s, scrub bar with buffering, speed, volume, fullscreen.
 function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, viewAutoplay = false, tapUi = false, onPrev, onNext, tracks, menuTop = false }: {
@@ -1163,6 +1181,12 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const holdTimer = useRef<number | undefined>(undefined);
   const heldRef = useRef(false);
 
+  useEffect(() => {
+    if (!viewAutoplay) return;
+    const fn = () => { const on = feedSoundOn(); const v = videoRef.current; if (v) v.muted = !on; setMuted(!on); };
+    feedSoundListeners.add(fn);
+    return () => { feedSoundListeners.delete(fn); };
+  }, [viewAutoplay]);
   useEffect(() => {
     if (!viewAutoplay || !kanAutoplayOn()) return;
     const el = wrapRef.current; const v = videoRef.current;
@@ -1399,8 +1423,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
           const s = sw.current, v = videoRef.current; if (!s || !v || e.pointerType === 'mouse' && e.buttons === 0) return;
           const dx = e.clientX - s.x, dy = e.clientY - s.y;
           if (!s.mode) {
-            if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.5 && v.duration) s.mode = 'seek';
-            else if (fs && Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.5) s.mode = s.right ? 'vol' : 'bri';
+            if (fs && Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.5) s.mode = s.right ? 'vol' : 'bri';
             if (s.mode) { window.clearTimeout(holdTimer.current); heldRef.current = true; }
           }
           const w = e.currentTarget.getBoundingClientRect();
@@ -1426,6 +1449,11 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
         onPointerCancel={() => { sw.current = null; setGest(null); endHold(); }}
         onContextMenu={e => e.preventDefault()}
       />
+      {viewAutoplay && (
+        <button type="button" onPointerDown={e => e.stopPropagation()} onTouchStart={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); setFeedSound(muted); }} aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'} className="absolute top-2 left-2 z-30 w-8 h-8 rounded-full bg-black/45 flex items-center justify-center active:scale-90">
+          {muted ? <VolumeX size={16} color="#fff" /> : <Volume2 size={16} color="#fff" />}
+        </button>
+      )}
       {gest && (
         <div className="absolute top-1/3 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-2xl bg-black/65 text-white text-sm font-bold pointer-events-none flex items-center gap-2">
           <span>{gest.k === 'seek' ? '⏩' : gest.k === 'vol' ? '🔊' : '☀️'}</span><span dir="ltr">{gest.v}</span>
@@ -1483,7 +1511,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
             <button onClick={e => { e.stopPropagation(); toggle(); }} className="p-1.5 rounded-full hover:bg-white/10" aria-label={playing ? 'إيقاف' : 'تشغيل'}>
               {playing ? <Pause size={20} color="#fff" fill="#fff" /> : <Play size={20} color="#fff" fill="#fff" />}
             </button>
-            <button onClick={e => { e.stopPropagation(); setMuted(m => !m); }} className="p-1.5 rounded-full hover:bg-white/10" aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}>
+            <button onClick={e => { e.stopPropagation(); if (viewAutoplay) setFeedSound(muted); else setMuted(m => !m); }} className="p-1.5 rounded-full hover:bg-white/10" aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}>
               {muted ? <VolumeX size={19} color="#fff" /> : <Volume2 size={19} color="#fff" />}
             </button>
             <span className="text-[11px] tabular-nums text-white/80 mx-1">{fmtClock(cur)} / {fmtClock(dur)}</span>
@@ -2002,28 +2030,28 @@ const THEME_COLORS: Record<ThemeKey, string> = { kan: '#161830', whatsapp: '#0b1
 // One list drives the picker: adding a theme = one line here + one CSS block.
 const THEME_LIST: { key: ThemeKey; label: string; bg: string; card: string; accent: string; line: string }[] = [
   { key: 'kan', label: 'KIX', bg: '#111226', card: '#1a1c34', accent: 'linear-gradient(135deg,#6a5fd6,#3fa6c4)', line: '#353960' },
-  { key: 'whatsapp', label: 'أخضر واتساب', bg: '#0b141a', card: '#202c33', accent: 'linear-gradient(135deg,#00a884,#25d366)', line: '#2a3942' },
-  { key: 'telegram', label: 'أزرق تيليجرام', bg: '#0e1621', card: '#182533', accent: 'linear-gradient(135deg,#2b7cd3,#5eb5f7)', line: '#233446' },
-  { key: 'neon', label: 'نيون', bg: '#0a0a14', card: '#141428', accent: 'linear-gradient(135deg,#ff2d95,#00e5ff)', line: '#2c2c55' },
-  { key: 'gold', label: 'ذهبي فخم', bg: '#14110a', card: '#211b0e', accent: 'linear-gradient(135deg,#d4a017,#f6d365)', line: '#4a3d1a' },
-  { key: 'light', label: 'فاتح', bg: '#f3f3f7', card: '#ffffff', accent: '#6366f1', line: '#d8d8e2' },
-  { key: 'dark', label: 'داكن', bg: '#101015', card: '#121217', accent: '#5b5ef4', line: '#2a2a2e' },
-  { key: 'ocean', label: 'المحيط', bg: '#0d1a24', card: '#12232f', accent: 'linear-gradient(135deg,#4aa8d8,#2dd4bfcc)', line: '#28485c' },
-  { key: 'forest', label: 'الغابة', bg: '#0f1a15', card: '#15241d', accent: 'linear-gradient(135deg,#4fae86,#a3e635cc)', line: '#2c4a3b' },
-  { key: 'sunset', label: 'الغروب', bg: '#1b1416', card: '#271b1d', accent: 'linear-gradient(135deg,#d4805a,#f472b6cc)', line: '#503a3c' },
-  { key: 'rose', label: 'وردي', bg: '#1a1319', card: '#261b25', accent: 'linear-gradient(135deg,#cf6fa0,#c084fccc)', line: '#4f3a4d' },
+  { key: 'whatsapp', label: 'زمرد', bg: '#0b141a', card: '#202c33', accent: 'linear-gradient(135deg,#00a884,#25d366)', line: '#2a3942' },
+  { key: 'telegram', label: 'سماء', bg: '#0e1621', card: '#182533', accent: 'linear-gradient(135deg,#2b7cd3,#5eb5f7)', line: '#233446' },
+  { key: 'neon', label: 'نيون ساطع', bg: '#0a0a14', card: '#141428', accent: 'linear-gradient(135deg,#ff2d95,#00e5ff)', line: '#2c2c55' },
+  { key: 'gold', label: 'ذهب ملكي', bg: '#14110a', card: '#211b0e', accent: 'linear-gradient(135deg,#d4a017,#f6d365)', line: '#4a3d1a' },
+  { key: 'light', label: 'نهار', bg: '#f3f3f7', card: '#ffffff', accent: '#6366f1', line: '#d8d8e2' },
+  { key: 'dark', label: 'ليل أسود', bg: '#101015', card: '#121217', accent: '#5b5ef4', line: '#2a2a2e' },
+  { key: 'ocean', label: 'أعماق المحيط', bg: '#0d1a24', card: '#12232f', accent: 'linear-gradient(135deg,#4aa8d8,#2dd4bfcc)', line: '#28485c' },
+  { key: 'forest', label: 'غابة هادئة', bg: '#0f1a15', card: '#15241d', accent: 'linear-gradient(135deg,#4fae86,#a3e635cc)', line: '#2c4a3b' },
+  { key: 'sunset', label: 'أفق الغروب', bg: '#1b1416', card: '#271b1d', accent: 'linear-gradient(135deg,#d4805a,#f472b6cc)', line: '#503a3c' },
+  { key: 'rose', label: 'وردة الفجر', bg: '#1a1319', card: '#261b25', accent: 'linear-gradient(135deg,#cf6fa0,#c084fccc)', line: '#4f3a4d' },
   { key: 'graphite', label: 'جرافيت', bg: '#141416', card: '#1c1c1f', accent: 'linear-gradient(135deg,#8b8fa0,#d1d5dbcc)', line: '#3d3d43' },
   { key: 'midnight', label: 'منتصف الليل', bg: '#0a0f1e', card: '#101830', accent: 'linear-gradient(135deg,#6b74e0,#22d3eecc)', line: '#25346a' },
-  { key: 'aurora', label: 'الشفق (هدوء وتركيز)', bg: '#0b1a1c', card: '#10262a', accent: 'linear-gradient(135deg,#2bb7a7,#7ddc9a)', line: '#25474d' },
-  { key: 'ember', label: 'جمر (راحة للعين ليلًا)', bg: '#1a1410', card: '#241b15', accent: 'linear-gradient(135deg,#e0903f,#e8c06a)', line: '#4d3a2a' },
+  { key: 'aurora', label: 'شفق قطبي', bg: '#0b1a1c', card: '#10262a', accent: 'linear-gradient(135deg,#2bb7a7,#7ddc9a)', line: '#25474d' },
+  { key: 'ember', label: 'جمر دافئ', bg: '#1a1410', card: '#241b15', accent: 'linear-gradient(135deg,#e0903f,#e8c06a)', line: '#4d3a2a' },
   { key: 'lavender', label: 'لافندر', bg: '#15131f', card: '#1d1a2b', accent: 'linear-gradient(135deg,#a58bf0,#e0a3f0)', line: '#3d3860' },
-  { key: 'mocha', label: 'موكا (دفء وراحة)', bg: '#17120f', card: '#211a16', accent: 'linear-gradient(135deg,#c08a62,#e5c9a0)', line: '#483a31' },
-  { key: 'coral', label: 'مرجان (حيوية)', bg: '#1a1216', card: '#261a20', accent: 'linear-gradient(135deg,#ff7a6b,#ffb36b)', line: '#523a45' },
+  { key: 'mocha', label: 'موكا', bg: '#17120f', card: '#211a16', accent: 'linear-gradient(135deg,#c08a62,#e5c9a0)', line: '#483a31' },
+  { key: 'coral', label: 'مرجان', bg: '#1a1216', card: '#261a20', accent: 'linear-gradient(135deg,#ff7a6b,#ffb36b)', line: '#523a45' },
   { key: 'galaxy', label: 'مجرة', bg: '#070b1f', card: '#0c1233', accent: 'linear-gradient(135deg,#7b5cff,#37f0c6)', line: '#232e82' },
-  { key: 'royal', label: 'ملكي', bg: '#1a0a12', card: '#26101b', accent: 'linear-gradient(135deg,#d4a437,#ff5c8a)', line: '#5c2742' },
+  { key: 'royal', label: 'تاج وياقوت', bg: '#1a0a12', card: '#26101b', accent: 'linear-gradient(135deg,#d4a437,#ff5c8a)', line: '#5c2742' },
   { key: 'sakura', label: 'ساكورا', bg: '#1c1118', card: '#2a1822', accent: 'linear-gradient(135deg,#ff7eb6,#ffc2d9)', line: '#5a3347' },
-  { key: 'glacier', label: 'جليد', bg: '#08141c', card: '#0d2230', accent: 'linear-gradient(135deg,#38bdf8,#a5f3fc)', line: '#1e4660' },
-  { key: 'matrix', label: 'ماتريكس', bg: '#040b06', card: '#08140c', accent: 'linear-gradient(135deg,#22ff77,#b6ff3d)', line: '#14502a' },
+  { key: 'glacier', label: 'جليد أزرق', bg: '#08141c', card: '#0d2230', accent: 'linear-gradient(135deg,#38bdf8,#a5f3fc)', line: '#1e4660' },
+  { key: 'matrix', label: 'شفرة خضراء', bg: '#040b06', card: '#08140c', accent: 'linear-gradient(135deg,#22ff77,#b6ff3d)', line: '#14502a' },
   { key: 'nebula', label: 'سديم', bg: '#120a22', card: '#1a1033', accent: 'linear-gradient(135deg,#a855f7,#f472b6)', line: '#3c2670' },
   { key: 'volcano', label: 'بركان', bg: '#150a0a', card: '#211010', accent: 'linear-gradient(135deg,#ff4d2e,#ffb020)', line: '#5a2218' },
 ];
@@ -4246,7 +4274,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
     const rest = queue;
     const t = text, m = media, reply = replyingTo;
     setText(''); setMedia(null); setReplyingTo(null); setQueue([]);
-    inputRef.current?.focus();
+    if (!emojiOpen) inputRef.current?.focus(); // with the emoji panel open, keep it open and leave the keyboard alone
     if (t.trim() || m) await send({ text: t, file: m?.file, mediaType: m?.type, fileName: m?.file.name, replyToId: reply?.id });
     for (const f of rest) void send({ file: f, mediaType: detectMediaKind(f), fileName: f.name });
   };
@@ -4436,7 +4464,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
             const reactionGroups = new Map<string, string[]>();
             for (const r of m.reactions) reactionGroups.set(r.emoji, [...(reactionGroups.get(r.emoji) ?? []), r.userId]);
             return (
-              <motion.div key={m.id} id={`gmsg-${m.id}`} data-unread={!mine && !m.readBy.includes(currentUser.id) ? '1' : undefined} data-mids={m.id} initial={i >= group.messages.length - 3 ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }} className={`flex items-end gap-2 ${mine ? 'flex-row-reverse' : ''}`}>
+              <motion.div key={m.id} id={`gmsg-${m.id}`} data-unread={!mine && !m.readBy.includes(currentUser.id) ? '1' : undefined} data-mids={m.id} initial={false} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }} className={`flex items-end gap-2 ${mine ? 'flex-row-reverse' : ''}`}>
                 {!mine && (showName && sender ? <button onClick={e => { e.stopPropagation(); openUserProfile(sender.id); }} className="shrink-0 self-end"><Avatar userId={sender.id} src={sender.avatar} name={sender.displayName} size="sm" /></button> : <div className="w-7 shrink-0" />)}
                 <div className={`min-w-0 max-w-[85%] sm:max-w-[75%] flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
                   {showName && sender && <button onClick={e => { e.stopPropagation(); openUserProfile(sender.id); }} className={`text-[11px] font-semibold mb-0.5 px-1 text-right ${nameColors[sender.displayName.charCodeAt(0) % nameColors.length]}`}>{sender.displayName}</button>}
@@ -4489,7 +4517,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                       const player = gi.inviter === currentUser.id || gi.invitee === currentUser.id;
                       if (gi.accepted && !player) return <div className="rounded-2xl bg-[#2b2f3a] ring-1 ring-white/15 px-3.5 py-2.5 text-white text-xs min-w-[13rem]">♞ شطرنج: {person(gi.inviter)?.displayName ?? 'لاعب'} ضد {person(gi.invitee)?.displayName ?? 'لاعب'}{gi.winner ? (gi.winner === 'draw' ? ' · تعادل' : ` · فاز ${person(gi.winner)?.displayName ?? 'لاعب'}`) : ' · جارية الآن'}</div>;
                       return <GameInviteCard open game={gi} games={games} meId={currentUser.id} other={gameOpp(gi)} onAccept={() => sendGame({ k: 'acc', g: gi.g })} onDecline={() => undefined} onOpen={() => setOpenGid(gi.g)} />;
-                    })() : parseLocMsg(m.text) ? <ChatLocation loc={parseLocMsg(m.text)!} /> : parsePoll(m.text) ? <ChatPoll id={m.id} text={m.text} all={group.messages} meId={currentUser.id} onVote={i => void send({ text: VOTE_TAG + JSON.stringify({ p: m.id, i }) })} /> : <p className="whitespace-pre-wrap" dir="auto"><Linkified text={m.text} /></p>)}
+                    })() : parseLocMsg(m.text) ? <ChatLocation loc={parseLocMsg(m.text)!} /> : parsePoll(m.text) ? <ChatPoll id={m.id} text={m.text} all={group.messages} meId={currentUser.id} onVote={i => void send({ text: VOTE_TAG + JSON.stringify({ p: m.id, i }) })} /> : <p className="whitespace-pre-wrap" dir="auto" style={emojiOnlyStyle(m.text)}><Linkified text={m.text} /></p>)}
                   </div>
                   <span className="text-[10px] text-gray-500 mt-1 flex items-center gap-1">
                     {formatTime(m.timestamp)}{m.editedAt ? ' · معدّلة' : ''}
@@ -7785,7 +7813,7 @@ function EmojiPicker({ onPick, onClose, docked = false, gridH, onSticker, startO
             <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-6 min-[420px]:grid-cols-7 sm:grid-cols-10 ${gridH ? '' : 'h-60'}` : 'grid-cols-8 max-h-52'}`}>
               {tab === 'recent' && items.length === 0 && <p className="col-span-full text-center text-gray-500 text-xs pt-6 leading-6">الإيموجي اللي بتستخدمها هتظهر هنا</p>}
               {items.map(e => (
-                <button key={e} onClick={() => pick(e)} className="h-16 text-[46px] leading-none rounded-xl hover:bg-gray-800 active:scale-125 transition-transform" style={{ touchAction: 'manipulation' }}>{e}</button>
+                <button key={e} onClick={() => pick(e)} className="h-[60px] text-[56px] leading-[60px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
               ))}
             </div>
           )}
@@ -11241,6 +11269,7 @@ function ReelItem({ post, author, users, setUsers, currentUser, muted, onToggleM
   const [failed, setFailed] = useState(false);
   const [near, setNear] = useState(false);
   const activeRef = useRef(false);
+  const mutedRef = useRef(muted); mutedRef.current = muted;
   const [landscape, setLandscape] = useState(false);
   const [coinId, setCoinId] = useState(0);
   const coinTimer = useRef<number | undefined>(undefined);
@@ -11269,7 +11298,16 @@ function ReelItem({ post, author, users, setUsers, currentUser, muted, onToggleM
     const video = videoRef.current;
     if (!box || !video) return;
     const turn = (on: boolean) => {
-      if (on) { activeRef.current = true; setPaused(false); void video.play().catch(() => { video.muted = true; void video.play().catch(() => undefined); }); }
+      if (on) {
+        activeRef.current = true; setPaused(false); video.muted = mutedRef.current;
+        void video.play().catch(() => {
+          // The browser blocked sound-on autoplay: start silently, then switch the sound on with the very first touch.
+          video.muted = true; void video.play().catch(() => undefined);
+          const evs = ['pointerup', 'touchend', 'click', 'keydown'] as const;
+          const back = () => { evs.forEach(n => window.removeEventListener(n, back, true)); if (activeRef.current && !mutedRef.current) video.muted = false; };
+          evs.forEach(n => window.addEventListener(n, back, true));
+        });
+      }
       else if (activeRef.current) { activeRef.current = false; video.pause(); video.currentTime = 0; }
     };
     // Two reels half on screen: only the one showing the bigger part plays (and its music).
@@ -20411,7 +20449,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     const rest = queue;
     const t = text, m = media, reply = replyingTo;
     setText(''); setMedia(null); setReplyingTo(null); setQueue([]);
-    inputRef.current?.focus();
+    if (!emojiOpen) inputRef.current?.focus(); // with the emoji panel open, keep it open and leave the keyboard alone
     if (t.trim() || m) await send({ text: t, file: m?.file, mediaType: m?.type, fileName: m?.file.name, replyToId: reply?.id });
     for (const f of rest) void send({ file: f, mediaType: detectMediaKind(f), fileName: f.name });
   };
@@ -20714,7 +20752,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
               id={`msg-${msg.id}`}
               data-unread={!isMine && !msg.read ? '1' : undefined}
               data-mids={(albumMap.first.get(msg.id) ?? [msg]).map(x => x.id).join(',')}
-              initial={idx >= messages.length - 3 ? { opacity: 0, y: 10 } : false}
+              initial={false}
               animate={{ opacity: 1, y: 0 }}
               className={`flex items-end gap-2 ${isMine ? 'flex-row-reverse' : ''}`}
             >
@@ -20821,7 +20859,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                       <Download size={16} className="shrink-0" />
                     </button>
                   )}
-                  {msg.text && (parseGame(msg.text)?.k === 'inv' ? (() => { const gi = games.find(x => x.g === parseGame(msg.text)?.g); return gi ? <GameInviteCard game={gi} games={games} meId={currentUser.id} other={chatUser} onAccept={() => sendGame({ k: 'acc', g: gi.g })} onDecline={() => sendGame({ k: 'dec', g: gi.g })} onOpen={() => setOpenGid(gi.g)} /> : null; })() : parseLocMsg(msg.text) ? <ChatLocation loc={parseLocMsg(msg.text)!} /> : parsePoll(msg.text) ? <ChatPoll id={msg.id} text={msg.text} all={messages} meId={currentUser.id} onVote={i => void send({ text: VOTE_TAG + JSON.stringify({ p: msg.id, i }) })} /> : <p className="text-sm leading-relaxed whitespace-pre-wrap break-words" dir="auto"><Linkified text={msg.text} /></p>)}
+                  {msg.text && (parseGame(msg.text)?.k === 'inv' ? (() => { const gi = games.find(x => x.g === parseGame(msg.text)?.g); return gi ? <GameInviteCard game={gi} games={games} meId={currentUser.id} other={chatUser} onAccept={() => sendGame({ k: 'acc', g: gi.g })} onDecline={() => sendGame({ k: 'dec', g: gi.g })} onOpen={() => setOpenGid(gi.g)} /> : null; })() : parseLocMsg(msg.text) ? <ChatLocation loc={parseLocMsg(msg.text)!} /> : parsePoll(msg.text) ? <ChatPoll id={msg.id} text={msg.text} all={messages} meId={currentUser.id} onVote={i => void send({ text: VOTE_TAG + JSON.stringify({ p: msg.id, i }) })} /> : <p className="text-sm leading-relaxed whitespace-pre-wrap break-words" dir="auto" style={emojiOnlyStyle(msg.text)}><Linkified text={msg.text} /></p>)}
                   {msg.sharedPostId && (
                     <button
                       onClick={e => { e.stopPropagation(); openPost(msg.sharedPostId!, msg.sharedCommentId); }}

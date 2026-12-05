@@ -103,8 +103,6 @@
           for (var i = 0; i < list.length; i++) {
             var n = list[i]; if (!n.isConnected) continue;
             lock(n); noAuto(n);
-            var imgs = n.tagName === 'IMG' ? [n] : (n.querySelectorAll ? [].slice.call(n.querySelectorAll('img:not([loading])')) : []);
-            for (var k = 0; k < imgs.length; k++) imgs[k].setAttribute('loading', 'lazy');
           }
         };
         new MutationObserver(function (ms) {
@@ -129,7 +127,7 @@
         // Splash screen follows the saved theme (before the app code loads).
         var TH = { kan: ['#12122b', '#6a5fd6'], light: ['#f3f3f7', '#6366f1'], dark: ['#101015', '#5b5ef4'], ocean: ['#0d1a24', '#4aa8d8'], forest: ['#0f1a15', '#4fae86'], sunset: ['#1b1416', '#d4805a'], rose: ['#1a1319', '#cf6fa0'], graphite: ['#141416', '#8b8fa0'], midnight: ['#0a0f1e', '#6b74e0'], aurora: ['#0b1a1c', '#2bb7a7'], ember: ['#1a1410', '#e0903f'], lavender: ['#15131f', '#a58bf0'], mocha: ['#17120f', '#c08a62'], coral: ['#1a1216', '#ff7a6b'], galaxy: ['#070b1f', '#7b5cff'], royal: ['#1a0a12', '#d4a437'], sakura: ['#1c1118', '#ff7eb6'], glacier: ['#08141c', '#38bdf8'], matrix: ['#040b06', '#22ff77'], nebula: ['#120a22', '#a855f7'], volcano: ['#150a0a', '#ff4d2e'], whatsapp: ['#0b141a', '#00a884'], telegram: ['#0e1621', '#2b7cd3'], neon: ['#0a0a14', '#ff2d95'], gold: ['#14110a', '#d4a017'] };
         var th = TH[get('kan-theme', 'kan')];
-        if (th) { var mc = document.querySelector('meta[name="theme-color"]'); if (mc) mc.setAttribute('content', th[0]); de.style.setProperty('--kix-sp-b', th[1]); de.style.setProperty('--kix-sp-a', th[1] + '40'); de.style.backgroundColor = th[0]; document.body && (document.body.style.backgroundColor = th[0]); var st = document.createElement('style'); st.textContent = 'html,body{background-color:' + th[0] + '!important}'; document.head.appendChild(st); }
+        if (th) { try { var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="116" fill="' + th[0] + '"/><path d="M168 118v276M168 262l168-144M214 232l128 162" fill="none" stroke="' + th[1] + '" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/></svg>'; var ic = document.querySelector('link[rel="icon"]'); if (ic) { ic.type = 'image/svg+xml'; ic.href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); } } catch (e) {} var mc = document.querySelector('meta[name="theme-color"]'); if (mc) mc.setAttribute('content', th[0]); de.style.setProperty('--kix-sp-b', th[1]); de.style.setProperty('--kix-sp-a', th[1] + '40'); de.style.backgroundColor = th[0]; document.body && (document.body.style.backgroundColor = th[0]); var st = document.createElement('style'); st.textContent = 'html,body{background-color:' + th[0] + '!important}'; document.head.appendChild(st); }
         var bb = get('kix-bubble', 'classic'); if (bb === 'solid' || bb === 'soft') de.setAttribute('data-bubble', bb);
         window.addEventListener('DOMContentLoaded', function () {
           var off = document.createElement('div'); off.id = 'kix-offline'; off.textContent = 'لا يوجد اتصال بالإنترنت'; document.body.appendChild(off);

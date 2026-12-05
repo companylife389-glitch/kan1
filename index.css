@@ -731,11 +731,8 @@ html[data-theme='kan'] .kix-grad, html[data-theme='kan'] .kan-fab { box-shadow: 
 
 
 /* ===================== Speed ===================== */
-/* Off-screen posts / chat rows are skipped by layout and paint until they get close to the screen. */
-.post-card { content-visibility: auto; contain-intrinsic-size: auto 420px; }
-[data-mids] { content-visibility: auto; contain-intrinsic-size: auto 56px; }
 /* Bottom bar and header never repaint with the page behind them. */
-.kix-bottom-nav, header { contain: layout paint; transform: translateZ(0); }
+/* (no paint containment on the bars: it would clip the publish button that rises above the bottom bar) */
 /* Smooth, GPU-friendly scrolling inside scroll areas; no rubber-band chaining into the page. */
 .overflow-y-auto, .overflow-auto { -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; }
 /* Instant taps (no 300 ms wait / double-tap zoom) and no text selection delays. */
@@ -746,9 +743,23 @@ textarea, input { will-change: auto; }
 html[data-reduce-motion='1'] .kan-fab, html[data-reduce-motion='1'] .kan-fab::after { animation: none !important; }
 
 /* Publish button pulse: clearer, and also on phones. Only transform + opacity move (GPU), so scrolling stays smooth. */
-@keyframes kan-ring2 { 0% { transform: scale(1); opacity: .75; } 65% { transform: scale(1.75); opacity: 0; } 100% { transform: scale(1.75); opacity: 0; } }
-@keyframes kan-beat { 0%, 100% { transform: scale(1); } 12% { transform: scale(1.08); } 24% { transform: scale(1); } }
-.kan-fab { animation: kan-beat 2.2s ease-in-out infinite; will-change: transform; }
-.kan-fab::after { animation: kan-ring2 2.2s ease-out infinite; will-change: transform, opacity; }
+@keyframes kan-ring2 { 0% { transform: scale(1); opacity: .5; } 70% { transform: scale(1.6); opacity: 0; } 100% { transform: scale(1.6); opacity: 0; } }
+@keyframes kan-beat { 0%, 100% { transform: scale(1); } 14% { transform: scale(1.07); } 28% { transform: scale(1); } 40% { transform: scale(1.04); } 52% { transform: scale(1); } }
+.kan-fab { animation: kan-beat 2.4s ease-in-out infinite; will-change: transform; overflow: visible; }
+.kan-fab::after { animation: kan-ring2 2.4s ease-out infinite; will-change: transform, opacity; }
 @media (prefers-reduced-motion: reduce) { .kan-fab, .kan-fab::after { animation: none !important; } }
 html[data-reduce-motion='1'] .kan-fab, html[data-reduce-motion='1'] .kan-fab::after { animation: none !important; }
+
+
+/* ===================== Theme-tinted tabs and chips (soft, easy on the eyes) =====================
+   Everything is mixed from the theme's own accent variables, so each theme gets a matching but calm colour. */
+html[data-theme]:not([data-theme='light']) .seg { background: color-mix(in srgb, var(--color-violet-500) 7%, var(--color-gray-900)) !important; border: 1px solid color-mix(in srgb, var(--color-violet-400) 20%, transparent) !important; }
+html[data-theme]:not([data-theme='light']) .seg-btn { color: color-mix(in srgb, var(--color-violet-300) 45%, #9ca3af) !important; }
+html[data-theme]:not([data-theme='light']) .seg-btn.seg-on { background: color-mix(in srgb, var(--color-violet-500) 42%, var(--color-gray-900)) !important; color: #ffffff !important; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-violet-300) 38%, transparent), 0 4px 14px -6px var(--kix-glow, transparent) !important; }
+html[data-theme]:not([data-theme='light']) .seg-btn.seg-on * { color: #ffffff !important; }
+html[data-theme]:not([data-theme='light']) .seg-btn:not(.seg-on):active { background: color-mix(in srgb, var(--color-violet-500) 14%, transparent); }
+html[data-theme]:not([data-theme='light']) .kan-chip { background: color-mix(in srgb, var(--color-violet-500) 11%, rgba(255,255,255,0.05)) !important; color: color-mix(in srgb, var(--color-violet-300) 40%, #ffffff) !important; }
+html[data-theme]:not([data-theme='light']) .kan-chip-on { background: color-mix(in srgb, var(--color-violet-500) 40%, var(--color-gray-900)) !important; color: #ffffff !important; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-violet-300) 40%, transparent) !important; }
+
+/* Chat stability: bubbles never re-flow while a new one arrives, and the list does not anchor-jump. */
+[data-mids] { overflow-anchor: none; }

@@ -45,7 +45,6 @@ export function iconSvg(key: string, size = 512): string {
 <rect x="10" y="10" width="492" height="492" rx="106" fill="none" stroke="url(#${id}g)" stroke-opacity=".55" stroke-width="6"/>
 <g filter="url(#${id}f)" opacity=".75"><path d="${k}" fill="none" stroke="url(#${id}g)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/></g>
 <path d="${k}" fill="none" stroke="url(#${id}g)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/>
-<circle cx="380" cy="130" r="22" fill="${p.b}"/>
 </svg>`;
 }
 
@@ -114,7 +113,7 @@ function scheduleManifest(key: string, my: number) {
       if (lastBlob) URL.revokeObjectURL(lastBlob);
       lastBlob = url;
     } catch { /* keep the normal manifest */ }
-  }, 800);
+  }, 120);
 }
 
 /** Tells the service worker which icon notifications should use (it cannot read localStorage or draw). */
