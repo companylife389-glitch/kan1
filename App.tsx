@@ -9688,7 +9688,7 @@ function AppInner() {
                   key={tab}
                   data-tab={tab}
                   onClick={() => (tab === 'feed' ? onHomeTap() : tab !== 'reels' && activeTab === tab && !viewedUserId ? onTabRepeat(tab) : goTab(tab))}
-                  className={`relative flex-1 min-w-0 flex flex-col items-center gap-0.5 px-0.5 py-1.5 mx-0.5 rounded-2xl transition-[transform,color,background-color] duration-200 ease-out active:scale-95 ${active ? 'text-white bg-white/[0.08]' : 'text-gray-400 hover:text-white'}`}
+                  className={`relative flex-1 min-w-0 flex flex-col items-center gap-0.5 px-0.5 py-1.5 mx-0.5 rounded-2xl transition-[transform,color,background-color] duration-200 ease-out active:scale-95 ${active ? 'text-white' : 'text-gray-400 hover:text-white'}`}
                 >
                   <Icon key={tab === 'feed' ? `hb${homeBounce}` : undefined} size={26} strokeWidth={active ? 2.4 : 2} className={`${active ? 'text-cyan-300' : ''} ${tab === 'feed' && homeRefreshing ? 'kan-home-spin' : tab === 'feed' && homeBounce > 0 ? 'kan-home-pop' : ''}`} />
                   <span className={`text-[11.5px] leading-tight max-w-full transition-colors duration-200 ${active ? "font-bold text-white" : "font-medium"}`}>{label}</span>

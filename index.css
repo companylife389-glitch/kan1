@@ -744,3 +744,11 @@ button, a, [role='button'], input, textarea, select, label { touch-action: manip
 textarea, input { will-change: auto; }
 @media (prefers-reduced-motion: reduce) { html * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 html[data-reduce-motion='1'] .kan-fab, html[data-reduce-motion='1'] .kan-fab::after { animation: none !important; }
+
+/* Publish button pulse: clearer, and also on phones. Only transform + opacity move (GPU), so scrolling stays smooth. */
+@keyframes kan-ring2 { 0% { transform: scale(1); opacity: .75; } 65% { transform: scale(1.75); opacity: 0; } 100% { transform: scale(1.75); opacity: 0; } }
+@keyframes kan-beat { 0%, 100% { transform: scale(1); } 12% { transform: scale(1.08); } 24% { transform: scale(1); } }
+.kan-fab { animation: kan-beat 2.2s ease-in-out infinite; will-change: transform; }
+.kan-fab::after { animation: kan-ring2 2.2s ease-out infinite; will-change: transform, opacity; }
+@media (prefers-reduced-motion: reduce) { .kan-fab, .kan-fab::after { animation: none !important; } }
+html[data-reduce-motion='1'] .kan-fab, html[data-reduce-motion='1'] .kan-fab::after { animation: none !important; }
