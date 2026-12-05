@@ -18,6 +18,7 @@ import {
 import './kix-gradients.css';
 import { supabase, isConfigured } from './supabase';
 import { bumpInterests, bumpAffinity, saveHobbies, rankItems, rankChannels, type RankEnv } from './interests'; // what shows first = interests.ts
+import { applyThemeIcon, themedLogoUrl, themedPngUrl } from './themeIcon';
 
 // ============ Language (Arabic is the default; English is added first for the main screens) ============
 type Lang = string;
@@ -904,7 +905,7 @@ function askNotifyPermission() {
 function systemNotify(title: string, body: string, tag: string, onOpen: () => void, icon?: string) {
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted' || !toastsEnabled()) return;
-    const opts = { body, tag, renotify: true, silent: false, vibrate: [200, 100, 200], dir: 'rtl', lang: 'ar', badge: LOGO_URL, icon: icon && /^(https?:|data:)/.test(icon) ? icon : LOGO_URL } as NotificationOptions;
+    const opts = { body, tag, renotify: true, silent: false, vibrate: [200, 100, 200], dir: 'rtl', lang: 'ar', badge: BADGE_URL, icon: icon && /^(https?:|data:)/.test(icon) ? icon : notifIcon() } as NotificationOptions;
     // Phones (Android Chrome / installed app) only allow notifications through the service worker.
     const viaWorker = (): Promise<boolean> => {
       if (!('serviceWorker' in navigator)) return Promise.resolve(false);
@@ -1082,7 +1083,12 @@ async function detachPush(): Promise<void> {
   }
 }
 
-const LOGO_URL = `${import.meta.env.BASE_URL as string}icon-192.png`;
+const BADGE_URL = `${import.meta.env.BASE_URL as string}badge-96.png`; // notification badges stay the plain mono file
+const STATIC_LOGO = `${import.meta.env.BASE_URL as string}icon-192.png`;
+// In-app logo follows the theme: screens read it when they open, so after a theme change it is correct everywhere.
+let LOGO_URL = (() => { try { return themedLogoUrl(localStorage.getItem('kan-theme') || 'kan'); } catch { return STATIC_LOGO; } })();
+// Notifications need a PNG (the SVG logo is not accepted there).
+const notifIcon = () => themedPngUrl() || STATIC_LOGO;
 
 // ============ Video player (with a fallback when the device cannot play the file) ============
 function fmtClock(t: number): string {
@@ -1115,6 +1121,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const hideTimer = useRef<number | undefined>(undefined);
   const tapTimer = useRef<number | undefined>(undefined);
   const lastTap = useRef(0);
+  const lastSeekAt = useRef(0); // a swipe-seek must never also count as a tap / double-tap skip
   const flashTimer = useRef<number | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -1274,7 +1281,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
   const onSurfaceTap = (e: React.MouseEvent) => {
     e.stopPropagation();
     userTouched.current = true;
-    if (heldRef.current) return;
+    if (heldRef.current || Date.now() - lastSeekAt.current < 500) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
     const now = Date.now();
@@ -1381,6 +1388,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
       <div
         className="absolute inset-0 z-10 [-webkit-touch-callout:none]"
         onClick={onSurfaceTap}
+        onTouchStart={e => e.stopPropagation()} onTouchMove={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}
         style={{ touchAction: fs ? 'none' : 'pan-y' }}
         onPointerDown={e => {
           const r = e.currentTarget.getBoundingClientRect(), v = videoRef.current;
@@ -1397,7 +1405,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
           }
           const w = e.currentTarget.getBoundingClientRect();
           if (s.mode === 'seek') {
-            s.target = Math.max(0, Math.min(v.duration || 0, s.cur + (dx / w.width) * Math.min(v.duration || 0, 180)));
+            s.target = Math.max(0, Math.min(v.duration || 0, s.cur + (dx / w.width) * Math.min(v.duration || 0, 90)));
             const d = Math.round(s.target - s.cur);
             setGest({ k: 'seek', v: `${d >= 0 ? '+' : '−'}${Math.abs(d)} ث  ·  ${Math.floor(s.target / 60)}:${String(Math.floor(s.target % 60)).padStart(2, '0')}` });
           } else if (s.mode === 'vol') {
@@ -1410,7 +1418,7 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
         }}
         onPointerUp={() => {
           const s = sw.current, v = videoRef.current; sw.current = null;
-          if (s?.mode === 'seek' && v) { v.currentTime = s.target; setCur(s.target); }
+          if (s?.mode === 'seek' && v) { lastSeekAt.current = Date.now(); window.clearTimeout(tapTimer.current); lastTap.current = 0; v.currentTime = s.target; setCur(s.target); }
           setGest(null); endHold();
           if (s?.mode) window.setTimeout(() => { heldRef.current = false; }, 120);
         }}
@@ -1989,8 +1997,8 @@ function takeFiles(e: React.ChangeEvent<HTMLInputElement>, hasPreview: boolean, 
 }
 
 // ============ Themes ============
-type ThemeKey = 'kan' | 'whatsapp' | 'telegram' | 'neon' | 'gold' | 'light' | 'dark' | 'ocean' | 'forest' | 'sunset' | 'rose' | 'graphite' | 'midnight' | 'aurora' | 'ember' | 'lavender' | 'mocha' | 'coral';
-const THEME_COLORS: Record<ThemeKey, string> = { kan: '#161830', whatsapp: '#0b141a', telegram: '#0e1621', neon: '#0a0a14', gold: '#14110a', light: '#f3f3f7', dark: '#101015', ocean: '#0d1a24', forest: '#0f1a15', sunset: '#1b1416', rose: '#1a1319', graphite: '#141416', midnight: '#0a0f1e', aurora: '#0b1a1c', ember: '#1a1410', lavender: '#15131f', mocha: '#17120f', coral: '#1a1216' };
+type ThemeKey = 'kan' | 'whatsapp' | 'telegram' | 'neon' | 'gold' | 'light' | 'dark' | 'ocean' | 'forest' | 'sunset' | 'rose' | 'graphite' | 'midnight' | 'aurora' | 'ember' | 'lavender' | 'mocha' | 'coral' | 'galaxy' | 'royal' | 'sakura' | 'glacier' | 'matrix' | 'nebula' | 'volcano';
+const THEME_COLORS: Record<ThemeKey, string> = { kan: '#161830', whatsapp: '#0b141a', telegram: '#0e1621', neon: '#0a0a14', gold: '#14110a', light: '#f3f3f7', dark: '#101015', ocean: '#0d1a24', forest: '#0f1a15', sunset: '#1b1416', rose: '#1a1319', graphite: '#141416', midnight: '#0a0f1e', aurora: '#0b1a1c', ember: '#1a1410', lavender: '#15131f', mocha: '#17120f', coral: '#1a1216', galaxy: '#070b1f', royal: '#1a0a12', sakura: '#1c1118', glacier: '#08141c', matrix: '#040b06', nebula: '#120a22', volcano: '#150a0a' };
 // One list drives the picker: adding a theme = one line here + one CSS block.
 const THEME_LIST: { key: ThemeKey; label: string; bg: string; card: string; accent: string; line: string }[] = [
   { key: 'kan', label: 'KIX', bg: '#111226', card: '#1a1c34', accent: 'linear-gradient(135deg,#6a5fd6,#3fa6c4)', line: '#353960' },
@@ -2011,6 +2019,13 @@ const THEME_LIST: { key: ThemeKey; label: string; bg: string; card: string; acce
   { key: 'lavender', label: 'لافندر', bg: '#15131f', card: '#1d1a2b', accent: 'linear-gradient(135deg,#a58bf0,#e0a3f0)', line: '#3d3860' },
   { key: 'mocha', label: 'موكا (دفء وراحة)', bg: '#17120f', card: '#211a16', accent: 'linear-gradient(135deg,#c08a62,#e5c9a0)', line: '#483a31' },
   { key: 'coral', label: 'مرجان (حيوية)', bg: '#1a1216', card: '#261a20', accent: 'linear-gradient(135deg,#ff7a6b,#ffb36b)', line: '#523a45' },
+  { key: 'galaxy', label: 'مجرة', bg: '#070b1f', card: '#0c1233', accent: 'linear-gradient(135deg,#7b5cff,#37f0c6)', line: '#232e82' },
+  { key: 'royal', label: 'ملكي', bg: '#1a0a12', card: '#26101b', accent: 'linear-gradient(135deg,#d4a437,#ff5c8a)', line: '#5c2742' },
+  { key: 'sakura', label: 'ساكورا', bg: '#1c1118', card: '#2a1822', accent: 'linear-gradient(135deg,#ff7eb6,#ffc2d9)', line: '#5a3347' },
+  { key: 'glacier', label: 'جليد', bg: '#08141c', card: '#0d2230', accent: 'linear-gradient(135deg,#38bdf8,#a5f3fc)', line: '#1e4660' },
+  { key: 'matrix', label: 'ماتريكس', bg: '#040b06', card: '#08140c', accent: 'linear-gradient(135deg,#22ff77,#b6ff3d)', line: '#14502a' },
+  { key: 'nebula', label: 'سديم', bg: '#120a22', card: '#1a1033', accent: 'linear-gradient(135deg,#a855f7,#f472b6)', line: '#3c2670' },
+  { key: 'volcano', label: 'بركان', bg: '#150a0a', card: '#211010', accent: 'linear-gradient(135deg,#ff4d2e,#ffb020)', line: '#5a2218' },
 ];
 function getTheme(): ThemeKey {
   try {
@@ -2022,6 +2037,8 @@ function getTheme(): ThemeKey {
 function applyTheme(t: ThemeKey) {
   document.documentElement.dataset.theme = t;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[t]);
+  LOGO_URL = themedLogoUrl(t);
+  applyThemeIcon(t);
 }
 function setTheme(t: ThemeKey) {
   try { localStorage.setItem('kan-theme', t); } catch { /* storage blocked */ }
@@ -3051,11 +3068,13 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
     let startDist = 0;
     let ok = true;
     let n = 0;
-    const enabled = () => kixGet(KIX_GESTURES_ON) !== '0' && readGestures(uid).length > 0;
+    const enabled = () => kixNoDraw === 0 && kixGet(KIX_GESTURES_ON) !== '0' && readGestures(uid).length > 0;
     const mid = (ts: TouchList): GPt => ({ x: (ts[0].clientX + ts[1].clientX) / 2, y: (ts[0].clientY + ts[1].clientY) / 2 });
     const gap = (ts: TouchList) => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
     let mode: 'one' | 'two' | 'mouse' | 'hold' = 'two';
     let firstT: { id: number; x: number; y: number; t: number; moved: boolean } | null = null; // the finger that rests on the screen
+    const HOLD_MS = 3000;
+    let armT = 0;
     let holdId = -1; // the second finger that draws while the first one holds still
     const begin = (p: GPt, d: number, m: 'one' | 'two' | 'mouse' | 'hold' = 'two') => { path = [p]; active = true; startDist = d; ok = true; mode = m; };
     // A drawing is curvy and wide; a scroll / swipe is a nearly straight line. One finger only counts when it looks like a drawing.
@@ -3116,18 +3135,20 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
     const skipEl = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.('input,textarea,select,video,canvas,[contenteditable],[data-noswipe],[data-kix-skip],[data-pinch-ok],[role=slider],input[type=range]');
     const ts = (e: TouchEvent) => {
       if (!enabled()) return;
-      if (e.touches.length === 1) firstT = { id: e.touches[0].identifier, x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), moved: false };
-      if (active && !(mode === 'one' && e.touches.length === 2)) return;
+      if (e.touches.length === 1) {
+        firstT = { id: e.touches[0].identifier, x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), moved: false };
+        // Rest one finger for 3 seconds: the screen "arms" (short buzz + glowing edge). Only then can the other finger draw.
+        window.clearTimeout(armT);
+        if (!skipEl(e.target)) armT = window.setTimeout(() => { if (firstT && !firstT.moved && enabled()) { try { navigator.vibrate?.(30); } catch { /* ignore */ } document.documentElement.setAttribute('data-gesture-armed', '1'); } }, HOLD_MS);
+      }
+      if (active) return;
       if (e.touches.length === 2) {
-        // One finger rests (it stops any movement), the other finger draws.
         const f = firstT;
-        if (f && !f.moved && Date.now() - f.t > 160) {
+        if (f && !f.moved && Date.now() - f.t >= HOLD_MS) {
           const nt = Array.from(e.touches).find(x => x.identifier !== f.id);
           if (nt && !skipEl(nt.target)) { holdId = nt.identifier; begin({ x: nt.clientX, y: nt.clientY }, 0, 'hold'); return; }
         }
-        if (active) return;
-        begin(mid(e.touches), gap(e.touches), 'two');
-      } else if (e.touches.length === 1 && !skipEl(e.target)) begin({ x: e.touches[0].clientX, y: e.touches[0].clientY }, 0, 'one');
+      }
     };
     const tm = (e: TouchEvent) => {
       if (firstT && mode !== 'hold') { const f = Array.from(e.touches).find(x => x.identifier === firstT!.id); if (f && Math.hypot(f.clientX - firstT.x, f.clientY - firstT.y) > 12) firstT.moved = true; }
@@ -3145,11 +3166,10 @@ function KixGestureLayer({ uid, goTab }: { uid: string; goTab: (t: string) => vo
       add(mid(e.touches));
       if (ok && e.cancelable && gLen(path) > 24) e.preventDefault();
     };
-    const te = (e: TouchEvent) => { if (active && e.touches.length < (mode === 'one' ? 1 : 2)) end(); };
+    const te = (e: TouchEvent) => { if (e.touches.length < 2 && !active) { /* keep the armed state while the first finger still rests */ } if (e.touches.length === 0) { window.clearTimeout(armT); firstT = null; document.documentElement.removeAttribute('data-gesture-armed'); } if (active && e.touches.length < (mode === 'one' ? 1 : 2)) end(); };
     const md = (e: MouseEvent) => {
       if (e.button !== 0 || !enabled()) return;
       if (e.altKey) { e.preventDefault(); begin({ x: e.clientX, y: e.clientY }, 0, 'mouse'); return; }
-      if (!skipEl(e.target) && !(e.target as HTMLElement | null)?.closest?.('a,button,img,[role=button]')) begin({ x: e.clientX, y: e.clientY }, 0, 'one');
     };
     const mm = (e: MouseEvent) => { if (!active) return; if (e.buttons === 0) { end(); return; } add({ x: e.clientX, y: e.clientY }); };
     const mu = () => end();
@@ -3226,12 +3246,18 @@ function KixFloatingAI({ me }: { me: User }) {
     };
     const b = () => openRef.current();
     const r = () => bump(x => x + 1);
-    window.addEventListener('kix-fab-change', a); window.addEventListener('kix-open-ai', b); window.addEventListener('resize', r);
-    return () => { window.removeEventListener('kix-fab-change', a); window.removeEventListener('kix-open-ai', b); window.removeEventListener('resize', r); };
+    window.addEventListener('kix-fab-change', a); window.addEventListener('kix-open-ai', b); window.addEventListener('resize', r); window.addEventListener('kix-vv', r);
+    return () => { window.removeEventListener('kix-fab-change', a); window.removeEventListener('kix-open-ai', b); window.removeEventListener('resize', r); window.removeEventListener('kix-vv', r); };
   }, []);
   const W = window.innerWidth, H = window.innerHeight;
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-  const cur = drag ?? { x: clamp(pos.x, 0, 1) * (W - SIZE), y: clamp(pos.y, 0, 1) * (H - SIZE), over: false };
+  // With the keyboard open the icon must stay inside the visible area (and above the typing bar), never behind the keyboard.
+  const vv = window.visualViewport;
+  const kbOpen = document.documentElement.hasAttribute('data-kb');
+  const visBottom = vv ? vv.offsetTop + vv.height : H;
+  const maxY = kbOpen ? Math.max(0, visBottom - SIZE - 150) : H - SIZE;
+  const base = { x: clamp(pos.x, 0, 1) * (W - SIZE), y: clamp(pos.y, 0, 1) * (H - SIZE), over: false };
+  const cur = drag ?? { ...base, y: Math.min(base.y, maxY) };
   const finish = (commit: boolean) => {
     const s = st.current; st.current = null;
     if (!s) return;
@@ -3260,7 +3286,7 @@ function KixFloatingAI({ me }: { me: User }) {
           }}
           onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)}
           className={`fixed z-[158] rounded-full flex items-center justify-center bg-gradient-to-br from-violet-600 via-fuchsia-500 to-cyan-400 shadow-lg shadow-violet-900/50 ring-2 ring-white/20 ${drag || pop ? 'scale-125' : 'active:scale-95'} transition-transform duration-300`}
-          style={{ left: cur.x, top: cur.y, width: SIZE, height: SIZE, touchAction: 'none' }}
+          style={{ left: cur.x, top: cur.y, width: SIZE, height: SIZE, touchAction: 'none', transition: drag ? 'transform .3s' : 'transform .3s, top .2s ease' }}
         >
           {busy ? <RefreshCw size={22} className="text-white animate-spin" /> : <Sparkles size={24} className="text-white" />}
         </button>
@@ -4566,7 +4592,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
               <button
                 onPointerDown={e => e.preventDefault()}
                 onMouseDown={e => e.preventDefault()}
-                onClick={() => { if (emojiOpen) { setEmojiOpen(false); inputRef.current?.focus(); } else { setToolsOpen(false); inputRef.current?.blur(); setEmojiOpen(true); } }}
+                onClick={() => { if (emojiOpen) { setEmojiOpen(false); inputRef.current?.focus(); } else { setToolsOpen(false); openEmojiAfterKbDown(() => setEmojiOpen(true)); } }}
                 className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-colors active:scale-90 ${emojiOpen ? 'bg-yellow-400/20 text-yellow-300' : 'bg-gray-800 text-gray-300 hover:text-white'}`}
                 aria-label="إيموجي"
               ><Smile size={20} /></button>
@@ -4594,7 +4620,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
           <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
           <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
-          {emojiOpen && <EmojiPicker docked onPick={em => setText(t => t + em)} onClose={() => setEmojiOpen(false)} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
+          {emojiOpen && <EmojiPicker docked gridH={emojiGridH()} onPick={em => setText(t => t + em)} onClose={() => setEmojiOpen(false)} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
           </div>
         )}
         {recording && (
@@ -4730,7 +4756,7 @@ function PlannerReminders({ userId }: { userId: string }) {
       playSound('receive');
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
         for (const t of fire) {
-          const opts = { body: t.note || 'حان وقت المهمة', tag: `plan-${t.id}`, icon: LOGO_URL, renotify: true, dir: 'rtl', lang: 'ar' } as NotificationOptions;
+          const opts = { body: t.note || 'حان وقت المهمة', tag: `plan-${t.id}`, icon: notifIcon(), badge: BADGE_URL, renotify: true, dir: 'rtl', lang: 'ar' } as NotificationOptions;
           void getServiceWorker().then(reg => (reg ? reg.showNotification(`⏰ ${t.title}`, opts) : new Notification(`⏰ ${t.title}`, opts))).catch(() => undefined);
         }
       }
@@ -4940,8 +4966,8 @@ function NotificationsTab({ currentUser, users, notifications, setNotifications,
       const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
       const options = {
         body: 'هكذا ستظهر لك الرسائل خارج التطبيق 👋',
-        icon: supabaseUrl ? `${supabaseUrl}/functions/v1/push?avatar=${currentUser.id}` : LOGO_URL,
-        badge: LOGO_URL,
+        icon: supabaseUrl ? `${supabaseUrl}/functions/v1/push?avatar=${currentUser.id}` : notifIcon(),
+        badge: BADGE_URL,
         tag: 'kan-test',
         renotify: true,
         silent: false,
@@ -6142,6 +6168,7 @@ function TextStoryComposer({ onClose, onNext }: { onClose: () => void; onNext: (
 }
 
 function StoryComposer({ file, currentUser, users, onClose, onDone, sharedPostId, initialMusic }: { file: File; currentUser: User; users: User[]; onClose: () => void; onDone: () => void; sharedPostId?: string; initialMusic?: { url: string; name: string; start: number; end: number; file?: File } | null }) {
+  useNoGesture();
   useBackLayer(true, onClose);
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -7754,10 +7781,10 @@ function EmojiPicker({ onPick, onClose, docked = false, gridH, onSticker, startO
       <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} className="overflow-hidden">
         <motion.div key={tab} initial={{ opacity: 0, x: dirn * (DIR === 'rtl' ? -28 : 28) }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.16 }}>
           {tab === 'shop' && onSticker ? <KixStore inline onClose={() => goTo('recent')} onPick={async st => { const sv = await storeToSaved(st); if (sv) onSticker(sv); }} /> : tab === 'stk' && onSticker ? <StickerPane onSend={onSticker} /> : (
-            <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-7 min-[420px]:grid-cols-8 sm:grid-cols-12 ${gridH ? '' : 'h-60'}` : 'grid-cols-8 max-h-52'}`}>
+            <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-6 min-[420px]:grid-cols-7 sm:grid-cols-10 ${gridH ? '' : 'h-60'}` : 'grid-cols-8 max-h-52'}`}>
               {tab === 'recent' && items.length === 0 && <p className="col-span-full text-center text-gray-500 text-xs pt-6 leading-6">الإيموجي اللي بتستخدمها هتظهر هنا</p>}
               {items.map(e => (
-                <button key={e} onClick={() => pick(e)} className="h-14 text-[38px] leading-none rounded-lg hover:bg-gray-800 active:scale-125 transition-transform">{e}</button>
+                <button key={e} onClick={() => pick(e)} className="h-16 text-[46px] leading-none rounded-xl hover:bg-gray-800 active:scale-125 transition-transform" style={{ touchAction: 'manipulation' }}>{e}</button>
               ))}
             </div>
           )}
@@ -7856,7 +7883,25 @@ function captureVideoFrame(file: File): Promise<Blob | null> {
 // Keyboard / visible-area tracker: ONE listener for the whole app. It writes CSS variables (no React re-render per frame),
 // so opening the keyboard in chat, comments and KIX AI stays smooth. Fixed screens use style={KB_BOX}.
 const KB_BOX = { top: 'var(--kix-vt, 0px)', height: 'var(--kix-vh, 100dvh)' } as const;
+// While a story / studio / editor / publish screen is open the draw-gesture is switched off completely.
+let kixNoDraw = 0;
+function useNoGesture() { useEffect(() => { kixNoDraw++; return () => { kixNoDraw = Math.max(0, kixNoDraw - 1); }; }, []); }
 let kbTrackerOn = false;
+let kbLastH = 0; // last real keyboard height: the emoji panel takes exactly this height, so swapping keyboard <-> emoji never jumps
+const emojiGridH = () => Math.max(210, Math.min(380, (kbLastH || 300) - 56));
+// Opens the emoji panel only AFTER the keyboard is really down, so the two never stack (panel above the keyboard).
+// The panel then takes the keyboard's exact place, because it has the keyboard's last height.
+function openEmojiAfterKbDown(open: () => void) {
+  const root = document.documentElement;
+  const kbUp = root.hasAttribute('data-kb');
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  if (!kbUp) { open(); return; }
+  let done = false;
+  const go = () => { if (done) return; done = true; window.removeEventListener('kix-vv', onVv); window.clearTimeout(tm); open(); };
+  const onVv = () => { if (!root.hasAttribute('data-kb')) go(); };
+  window.addEventListener('kix-vv', onVv);
+  const tm = window.setTimeout(go, 420);
+}
 function startKbTracker() {
   if (kbTrackerOn || typeof window === 'undefined') return;
   kbTrackerOn = true;
@@ -7868,6 +7913,7 @@ function startKbTracker() {
     const h = Math.round(v?.height ?? window.innerHeight), t = Math.round(v?.offsetTop ?? 0);
     const kb = window.innerHeight - h > 120;
     if (h === lastH && t === lastT && kb === lastKb) return;
+    if (kb) kbLastH = Math.round(window.innerHeight - h - t);
     if (kb && !lastKb) savedY = window.scrollY;
     lastH = h; lastT = t;
     root.style.setProperty('--kix-vh', h + 'px');
@@ -9081,6 +9127,28 @@ function AppInner() {
     openGroup: id => { setOpenGroupId(id); goTab('messages'); },
     openNotifs: () => goTab('notifications'),
   };
+  // Tapping a notification (from the pop-down banner or the notification bar) lands on the exact place: chat, group, post or profile.
+  const goRef = useRef<(n: { t?: string; id?: string; c?: string } | null | undefined, tag?: string) => void>(() => undefined);
+  goRef.current = (n, tag) => {
+    let t = n?.t, id = n?.id;
+    if (!t && tag) { const m = /^(dm|g|post|u|video)[-:](.+)$/.exec(tag); if (m) { t = ({ dm: 'chat', g: 'group', post: 'post', u: 'profile', video: 'post' } as Record<string, string>)[m[1]]; id = m[2]; } }
+    if (t === 'chat' && id) navRef.current.openChat(id);
+    else if (t === 'group' && id) navRef.current.openGroup(id);
+    else if (t === 'post' && id) openPost(id, n?.c);
+    else if (t === 'profile' && id) openProfile(id);
+    else if (t === 'notifications') navRef.current.openNotifs();
+  };
+  useEffect(() => {
+    const run = (n: { t?: string; id?: string; c?: string } | null | undefined, tag?: string) => window.setTimeout(() => goRef.current(n, tag), 120);
+    try {
+      const q = new URLSearchParams(window.location.search); const go = q.get('kan_go');
+      if (go) { window.history.replaceState(null, '', window.location.pathname + window.location.hash); run(JSON.parse(go), q.get('tag') || undefined); }
+    } catch { /* ignore */ }
+    if (!('serviceWorker' in navigator)) return undefined;
+    const onMsg = (e: MessageEvent) => { const d = e.data as { kan?: string; nav?: { t?: string; id?: string; c?: string }; tag?: string } | undefined; if (d?.kan === 'nav') run(d.nav, d.tag); };
+    navigator.serviceWorker.addEventListener('message', onMsg);
+    return () => navigator.serviceWorker.removeEventListener('message', onMsg);
+  }, []);
   // Swipe left/right anywhere on the main screens walks through the tabs in nav order:
   // home -> reels -> create -> videos -> my profile (swipe left = next, right = back).
   const swipeRef = useRef<{ x: number; y: number; t: number } | null>(null);
@@ -11398,6 +11466,7 @@ function ReelComments({ post, users, currentUser, setPosts, onOpenProfile, onClo
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<{ parentId: string; name: string } | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const cmtInputRef = useRef<HTMLInputElement>(null);
   const me = currentUser.id;
   const mutate = (fn: (p: Post) => Post) => setPosts(prev => prev.map(p => (p.id === post.id ? fn(p) : p)));
 
@@ -11475,7 +11544,7 @@ function ReelComments({ post, users, currentUser, setPosts, onOpenProfile, onClo
 
   return createPortal(
     <div dir={DIR} className="fixed inset-x-0 z-[135] bg-black/60 flex items-end justify-center" style={KB_BOX} onClick={onClose}>
-      <div className="kan-theme-text w-full max-w-md bg-gray-900 border-t border-white/10 rounded-t-2xl flex flex-col" style={{ height: 'min(70vh, 100%)' }} onClick={e => e.stopPropagation()}>
+      <div className="kan-theme-text w-full max-w-md bg-gray-900 border-t border-white/10 rounded-t-2xl flex flex-col" style={{ height: emojiOpen ? 'min(88dvh, 100%)' : 'min(70vh, 100%)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between p-4 border-b border-gray-800">
           <h3 className="font-bold text-white">التعليقات <span className="text-gray-500 text-sm font-normal">({rows.length})</span></h3>
           <button onClick={onClose} className="p-1 text-gray-400 hover:text-white" aria-label="إغلاق"><X size={20} /></button>
@@ -11516,23 +11585,21 @@ function ReelComments({ post, users, currentUser, setPosts, onOpenProfile, onClo
           </div>
         )}
         <div className="p-3 border-t border-gray-800 flex items-center gap-2">
-          <button onClick={() => setEmojiOpen(o => !o)} className="p-2.5 bg-gray-800 rounded-full text-yellow-300" aria-label="إيموجي وملصقات"><Smile size={18} /></button>
+          <button onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => { if (emojiOpen) { setEmojiOpen(false); cmtInputRef.current?.focus(); } else { openEmojiAfterKbDown(() => setEmojiOpen(true)); } }} className={`p-2.5 rounded-full active:scale-90 transition-transform ${emojiOpen ? 'bg-yellow-400/20 text-yellow-300' : 'bg-gray-800 text-yellow-300'}`} aria-label="إيموجي وملصقات"><Smile size={18} /></button>
           <input
+            ref={cmtInputRef}
             value={text}
             onChange={e => setText(e.target.value)}
+            onFocus={() => setEmojiOpen(false)}
             onKeyDown={e => e.key === 'Enter' && void send()}
             placeholder={replyTo ? t('اكتب رداً...') : t('اكتب تعليقاً...')}
             className="flex-1 min-w-0 w-full px-3 min-[400px]:px-4 py-2.5 bg-gray-800 rounded-full text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
           />
-          <button onClick={() => void send()} className="p-2.5 kix-grad rounded-full text-white" aria-label="إرسال"><Send size={18} /></button>
+          <button onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => void send()} className="p-2.5 kix-grad rounded-full text-white" aria-label="إرسال"><Send size={18} /></button>
         </div>
+        {/* Inside the sheet, right under the input (like the chat): it can never hide behind the keyboard. */}
+        {emojiOpen && <EmojiPicker docked gridH={emojiGridH()} onPick={em => setText(v => v + em)} onClose={() => setEmojiOpen(false)} onSticker={st => { void sendSticker(st); }} />}
       </div>
-      {emojiOpen && createPortal(
-        <div dir={DIR} className="fixed inset-x-0 bottom-0 z-[140] bg-gray-900 border-t border-white/10" onClick={e => e.stopPropagation()}>
-          <EmojiPicker docked onPick={em => setText(v => v + em)} onClose={() => setEmojiOpen(false)} onSticker={st => { void sendSticker(st); }} />
-        </div>,
-        document.body,
-      )}
     </div>,
     document.body
   );
@@ -11693,10 +11760,10 @@ function VideoCard({ post, author, onOpen, saved, onSave, onChannel, subs, isSub
           <div className="text-xs text-gray-500">{post.likes.length} إعجاب · {formatTime(post.timestamp)}</div>
           {onSub && (
             <div className="flex items-center gap-2 mt-1.5">
-              <button onClick={e => { e.stopPropagation(); onSub(); }} className={`px-3.5 py-1 rounded-full text-xs font-bold ${isSub ? 'bg-gray-800 text-gray-300' : 'kix-grad text-white'}`}>{isSub ? 'مشترك ✓' : 'اشتراك'}</button>
+              <button onClick={e => { e.stopPropagation(); onSub(); }} className={`px-3.5 py-1 rounded-full text-xs font-bold ${isSub ? 'bg-gray-800 text-gray-300' : 'kix-grad text-white'}`}>{isSub ? 'مشترك' : 'اشتراك'}</button>
               {isSub && onNotify && (
-                <button onClick={e => { e.stopPropagation(); onNotify(); }} aria-label="تفعيل إشعارات القناة" className={`w-8 h-8 rounded-full flex items-center justify-center ${notify ? 'kix-grad' : 'bg-gray-800'}`}>
-                  {notify ? <Bell size={15} color="#fff" /> : <BellOff size={15} color="#fff" />}
+                <button onClick={e => { e.stopPropagation(); onNotify(); }} aria-label="تفعيل إشعارات القناة" className={`h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-bold text-white active:scale-95 transition-transform ${notify ? 'kix-grad' : 'bg-gray-800'}`}>
+                  {notify ? <Bell size={14} color="#fff" /> : <BellOff size={14} color="#fff" />}{notify ? 'الإشعارات مفعّلة' : 'تفعيل الإشعارات'}
                 </button>
               )}
             </div>
@@ -11973,7 +12040,7 @@ function YtComments({ post, users, currentUser, setPosts, onOpenProfile }: { pos
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1 border-b border-gray-600 focus-within:border-white transition-colors">
             <input value={text} onChange={e => setText(e.target.value)} onFocus={() => setFocus(true)} onKeyDown={e => { if (e.key === 'Enter' && text.trim()) { void add(text, null); setText(''); setFocus(false); setEmojiFor(null); } }} placeholder="أضف تعليقًا..." dir="auto" className="flex-1 min-w-0 bg-transparent pb-1.5 text-[16px] text-white placeholder-gray-400 outline-none" />
-            <button type="button" onClick={() => { setFocus(true); setEmojiFor(emojiFor === 'main' ? null : 'main'); }} aria-label="إيموجي" className="shrink-0 p-1.5 mb-1 rounded-full text-white hover:bg-white/10 active:scale-90"><Smile size={20} /></button>
+            <button type="button" onPointerDown={e => e.preventDefault()} onClick={() => { setFocus(true); if (emojiFor === 'main') setEmojiFor(null); else openEmojiAfterKbDown(() => setEmojiFor('main')); }} aria-label="إيموجي" className="shrink-0 p-1.5 mb-1 rounded-full text-white hover:bg-white/10 active:scale-90"><Smile size={20} /></button>
           </div>
           {emojiFor === 'main' && <EmojiPicker docked gridH={180} onPick={em => setText(v => v + em)} onClose={() => setEmojiFor(null)} />}
           {(focus || text.trim() !== '') && (
@@ -11996,7 +12063,7 @@ function YtComments({ post, users, currentUser, setPosts, onOpenProfile }: { pos
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1 border-b border-gray-600 focus-within:border-white">
                       <input autoFocus value={rText} onChange={e => setRText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && rText.trim()) { void add(rText, c.id); setRText(''); setReplyFor(null); setEmojiFor(null); } }} placeholder="أضف ردًا..." dir="auto" className="flex-1 min-w-0 bg-transparent pb-1.5 text-[16px] text-white placeholder-gray-400 outline-none" />
-                      <button type="button" onClick={() => setEmojiFor(emojiFor === c.id ? null : c.id)} aria-label="إيموجي" className="shrink-0 p-1.5 mb-1 rounded-full text-white hover:bg-white/10 active:scale-90"><Smile size={19} /></button>
+                      <button type="button" onPointerDown={e => e.preventDefault()} onClick={() => { if (emojiFor === c.id) setEmojiFor(null); else openEmojiAfterKbDown(() => setEmojiFor(c.id)); }} aria-label="إيموجي" className="shrink-0 p-1.5 mb-1 rounded-full text-white hover:bg-white/10 active:scale-90"><Smile size={19} /></button>
                     </div>
                     {emojiFor === c.id && <EmojiPicker docked gridH={170} onPick={em => setRText(v => v + em)} onClose={() => setEmojiFor(null)} />}
                     <div className="flex justify-end gap-2 mt-2.5">
@@ -12098,6 +12165,15 @@ function startCall(peerId: string, video: boolean) {
   window.dispatchEvent(new CustomEvent('kan-start-call', { detail: { peerId, video } }));
 }
 
+// Small top banner for call news (e.g. "he is in another call"). Not tied to the call screen, so it also shows after the call ended.
+function kixCallToast(text: string) {
+  const d = document.createElement('div');
+  d.dir = 'rtl'; d.setAttribute('data-kix-skip', '1'); d.setAttribute('role', 'status'); d.textContent = text;
+  d.style.cssText = 'position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 18px);transform:translateX(-50%);z-index:400;max-width:90vw;padding:10px 18px;border-radius:999px;background:rgba(17,24,39,.97);color:#fff;font-size:14px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.18);transition:opacity .3s;text-align:center;';
+  document.body.appendChild(d);
+  window.setTimeout(() => { d.style.opacity = '0'; window.setTimeout(() => d.remove(), 350); }, 4200);
+  try { navigator.vibrate?.(60); } catch { /* ignore */ }
+}
 // One long-lived channel per person we call: subscribing a fresh channel on every signal added ~1s to ringing.
 const callChans = new Map<string, { ch: ReturnType<typeof supabase.channel>; ready: boolean; q: Record<string, unknown>[]; idle?: number }>();
 function callSignal(peerId: string, payload: Record<string, unknown>) {
@@ -12140,6 +12216,45 @@ function useRing(mode: 'in' | 'out' | null) {
   }, [mode]);
 }
 
+// Video-call filters: the camera picture is redrawn through a canvas filter and published instead of the raw camera.
+const CALL_FX: { k: string; l: string; f: string }[] = [
+  { k: 'none', l: 'عادي', f: '' },
+  { k: 'glow', l: 'تجميل', f: 'blur(0.8px) brightness(1.1) contrast(0.95) saturate(1.15)' },
+  { k: 'warm', l: 'دافئ', f: 'sepia(0.25) saturate(1.35) hue-rotate(-12deg) brightness(1.05)' },
+  { k: 'cool', l: 'بارد', f: 'saturate(1.2) hue-rotate(18deg) brightness(1.04)' },
+  { k: 'pop', l: 'حيوي', f: 'saturate(1.8) contrast(1.15)' },
+  { k: 'neon', l: 'نيون', f: 'saturate(2.2) contrast(1.25) hue-rotate(280deg)' },
+  { k: 'dream', l: 'حالم', f: 'blur(1.2px) brightness(1.12) saturate(1.3) hue-rotate(-20deg)' },
+  { k: 'bw', l: 'أبيض وأسود', f: 'grayscale(1) contrast(1.1)' },
+  { k: 'sepia', l: 'قديم', f: 'sepia(0.85) contrast(1.05)' },
+];
+const callFxSupported = typeof CanvasRenderingContext2D !== 'undefined' && 'filter' in CanvasRenderingContext2D.prototype;
+function makeFxProcessor(getFilter: () => string) { // eslint-disable-line @typescript-eslint/no-explicit-any
+  let raf = 0, src: HTMLVideoElement | null = null, cv: HTMLCanvasElement | null = null, stopped = false;
+  const proc: any = { // eslint-disable-line @typescript-eslint/no-explicit-any
+    name: 'kix-fx', kind: 'video', processedTrack: undefined as MediaStreamTrack | undefined,
+    async init(opts: { track: MediaStreamTrack }) {
+      stopped = false;
+      src = document.createElement('video'); src.muted = true; src.playsInline = true; src.srcObject = new MediaStream([opts.track]);
+      await src.play().catch(() => undefined);
+      const st = opts.track.getSettings();
+      cv = document.createElement('canvas'); cv.width = st.width || 1280; cv.height = st.height || 720;
+      const ctx = cv.getContext('2d')!;
+      const loop = () => {
+        if (stopped || !src || !cv) return;
+        if (src.readyState >= 2) { ctx.filter = getFilter() || 'none'; ctx.drawImage(src, 0, 0, cv.width, cv.height); }
+        const v = src as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
+        raf = v.requestVideoFrameCallback ? v.requestVideoFrameCallback(loop) : window.requestAnimationFrame(loop);
+      };
+      loop();
+      proc.processedTrack = cv.captureStream(30).getVideoTracks()[0];
+    },
+    async restart(opts: { track: MediaStreamTrack }) { await proc.destroy(); await proc.init(opts); },
+    async destroy() { stopped = true; try { cancelAnimationFrame(raf); } catch { /* ignore */ } proc.processedTrack?.stop(); if (src) { src.pause(); src.srcObject = null; } src = null; cv = null; },
+  };
+  return proc;
+}
+
 function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) {
   const [call, setCall] = useState<CallState | null>(null);
   const callRef = useRef<CallState | null>(null);
@@ -12161,6 +12276,11 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
   const [quality, setQuality] = useState<'excellent' | 'good' | 'poor' | 'lost' | 'unknown'>('unknown');
   const [reconnecting, setReconnecting] = useState(false);
   const [remoteCamOff, setRemoteCamOff] = useState(false);
+  const loggedRoom = useRef('');
+  const [fx, setFx] = useState('none');
+  const [fxOpen, setFxOpen] = useState(false);
+  const fxRef = useRef(''); const fxOn = useRef(false);
+  const tokenCache = useRef<{ room: string; p: PromiseLike<{ data: unknown; error: unknown }> } | null>(null);
   const [speaker, setSpeaker] = useState(false); // false = ear (voice calls start here), true = loudspeaker
   const speakerRef = useRef(false);
   // Routes the call audio: loudspeaker or the phone's earpiece (where the browser exposes it through setSinkId).
@@ -12181,17 +12301,33 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
   const callVideo = !!call?.video, callPeerId = call?.peer.id;
   useEffect(() => { if (callPeerId) setSpeaker(callVideo); }, [callPeerId, callVideo]);
   const lkRef = useRef<{ Track: any; RoomEvent: any } | null>(null); // eslint-disable-line @typescript-eslint/no-explicit-any
-  useEffect(() => { const h = window.setTimeout(() => void loadLivekit().catch(() => undefined), 2500); return () => window.clearTimeout(h); }, []);
+  useEffect(() => { const h = window.setTimeout(() => void loadLivekit().catch(() => undefined), 600); return () => window.clearTimeout(h); }, []);
   useRing(call && call.phase === 'ringing' ? (call.dir === 'in' ? 'in' : 'out') : null);
+  // Incoming call: get the call token (and the library) while it is still ringing, so tapping Answer connects at once.
+  useEffect(() => {
+    if (call?.dir === 'in' && call.phase === 'ringing' && tokenCache.current?.room !== call.room) {
+      tokenCache.current = { room: call.room, p: supabase.functions.invoke('livekit-token', { body: { room: call.room } }) };
+      void loadLivekit().catch(() => undefined);
+    }
+  }, [call?.dir, call?.phase, call?.room]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The caller writes one line in the chat for every call: missed / declined, or the finished call with its length.
+  const logCall = async (c: CallState, sec: number) => {
+    if (c.dir !== 'out') return;
+    const kind = c.video ? 'فيديو' : 'صوتية';
+    const text = c.phase === 'live' ? `${c.video ? '📹' : '📞'} مكالمة ${kind} · ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : `${c.video ? '📹' : '📞'} مكالمة ${kind} فائتة`;
+    try { const cid = await getOrCreateConversation(currentUser.id, c.peer.id); await supabase.from('messages').insert({ conversation_id: cid, sender_id: currentUser.id, text }); } catch { /* the call itself is already over */ }
+  };
   const cleanup = () => {
+    const ended = callRef.current; if (ended && loggedRoom.current !== ended.room) { loggedRoom.current = ended.room; void logCall(ended, secs); }
+    fxOn.current = false; fxRef.current = '';
     window.clearTimeout(ringTimer.current);
     void roomRef.current?.disconnect();
     roomRef.current = null;
     audioEls.current.forEach(e => e.remove());
     audioEls.current = [];
     if (remoteEl.current) remoteEl.current.replaceChildren();
-    setCall(null); setMuted(false); setCamOff(false); setSecs(0); setMini(false); setFacing('user'); setSharing(false); setQuality('unknown'); setReconnecting(false); setRemoteCamOff(false); setSpeaker(false);
+    setCall(null); setFx('none'); setFxOpen(false); setMuted(false); setCamOff(false); setSecs(0); setMini(false); setFacing('user'); setSharing(false); setQuality('unknown'); setReconnecting(false); setRemoteCamOff(false); setSpeaker(false);
   };
   endRef.current = (notify: boolean) => {
     const c = callRef.current;
@@ -12207,9 +12343,11 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
   };
   const join = async (room: string, video: boolean) => {
     // The token request and the library download run at the same time (the library is usually already cached).
-    const tokenP = supabase.functions.invoke('livekit-token', { body: { room } });
+    const pre = tokenCache.current?.room === room ? tokenCache.current.p : null; tokenCache.current = null;
+    let tokenP = (pre ?? supabase.functions.invoke('livekit-token', { body: { room } })) as ReturnType<typeof supabase.functions.invoke>;
     const libP = loadLivekit().catch(() => { throw new Error('تعذّر تحميل مكتبة المكالمات (تأكد من الإنترنت)'); });
-    const [{ data, error }, lk] = await Promise.all([tokenP, libP]);
+    let [{ data, error }, lk] = await Promise.all([tokenP, libP]); // eslint-disable-line prefer-const
+    if (pre && (error || !(data as { token?: string } | null)?.token)) ({ data, error } = await supabase.functions.invoke('livekit-token', { body: { room } })); // the early token failed: ask once more
     const d = data as { token?: string; url?: string } | null;
     if (error || !d?.token || !d.url) {
       let why = error?.message || 'livekit-token failed';
@@ -12223,8 +12361,8 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
       adaptiveStream: true,
       dynacast: true,
       audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 48000 },
-      videoCaptureDefaults: { facingMode: 'user', resolution: { width: 1280, height: 720, frameRate: 30 } },
-      publishDefaults: { simulcast: true, videoEncoding: { maxBitrate: 2_500_000, maxFramerate: 30 }, dtx: true, red: true, audioPreset: { maxBitrate: 64_000 }, degradationPreference: 'balanced' },
+      videoCaptureDefaults: { facingMode: 'user', resolution: { width: 1920, height: 1080, frameRate: 30 } },
+      publishDefaults: { simulcast: true, videoEncoding: { maxBitrate: 5_000_000, maxFramerate: 30 }, screenShareEncoding: { maxBitrate: 6_000_000, maxFramerate: 30 }, backupCodec: true, dtx: true, red: true, audioPreset: { maxBitrate: 96_000 }, degradationPreference: 'balanced' },
     });
     r.on(RoomEvent.TrackSubscribed, (track: LkTrack & { source?: string }) => {
       const el = track.attach();
@@ -12350,11 +12488,12 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
       if (m.t === 'invite') {
         const peer = usersRef.current.find(u => u.id === m.from);
         if (!peer || !m.room) return;
-        if (cur) { callSignal(peer.id, { t: 'busy', from: currentUser.id }); return; }
+        if (cur) { callSignal(peer.id, { t: 'busy', from: currentUser.id }); kixCallToast(`${peer.displayName} بيتصل بيك دلوقتي (إنت في مكالمة)`); return; }
         setCall({ peer, video: !!m.video, dir: 'in', phase: 'ringing', room: m.room });
         ringTimer.current = window.setTimeout(() => endRef.current(false), 45000);
         if (document.visibilityState === 'hidden' && !(pushSupported() && Notification.permission === 'granted')) systemNotify(peer.displayName, m.video ? 'مكالمة فيديو واردة' : 'مكالمة صوتية واردة', `call-${peer.id}`, () => undefined, peer.avatar);
       } else if (cur && cur.peer.id === m.from && (m.t === 'end' || m.t === 'decline' || m.t === 'busy')) {
+        if (m.t === 'busy' && cur.dir === 'out') kixCallToast(`${cur.peer.displayName} في مكالمة تانية دلوقتي، جرّب بعد شوية`);
         endRef.current(false);
       }
     });
@@ -12378,13 +12517,23 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
     const next = facing === 'user' ? 'environment' : 'user';
     try {
       const pub = lp()?.getTrackPublication(lkRef.current?.Track.Source.Camera);
-      await pub?.videoTrack?.restartTrack({ facingMode: next, resolution: { width: 1280, height: 720, frameRate: 30 } });
+      await pub?.videoTrack?.restartTrack({ facingMode: next, resolution: { width: 1920, height: 1080, frameRate: 30 } });
       setFacing(next);
       if (pub?.videoTrack && localEl.current) pub.videoTrack.attach(localEl.current);
     } catch (e) { console.error(e); }
   };
   const toggleShare = async () => {
-    try { await lp()?.setScreenShareEnabled(!sharing); setSharing(!sharing); } catch { setSharing(false); }
+    try { await lp()?.setScreenShareEnabled(!sharing, { audio: true, resolution: { width: 1920, height: 1080, frameRate: 30 }, contentHint: 'detail' }); setSharing(!sharing); } catch { setSharing(false); }
+  };
+  const applyFx = async (k: string) => {
+    const tr = lp()?.getTrackPublication(lkRef.current?.Track.Source.Camera)?.videoTrack;
+    if (!tr) return;
+    fxRef.current = CALL_FX.find(x => x.k === k)?.f ?? ''; setFx(k);
+    try {
+      if (k === 'none') { if (fxOn.current) { await tr.stopProcessor(); fxOn.current = false; } }
+      else if (!fxOn.current) { await tr.setProcessor(makeFxProcessor(() => fxRef.current)); fxOn.current = true; }
+      if (localEl.current) tr.attach(localEl.current);
+    } catch (e) { console.error(e); }
   };
   const canShare = typeof navigator !== 'undefined' && !!navigator.mediaDevices && 'getDisplayMedia' in navigator.mediaDevices;
   const bars = quality === 'excellent' ? 3 : quality === 'good' ? 2 : quality === 'poor' ? 1 : quality === 'lost' ? 0 : -1;
@@ -12418,6 +12567,11 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
             <div className="text-sm text-gray-300">{status}{remoteCamOff && live ? ' · الكاميرا مقفولة' : ''}</div>
           </div>
           {call.video && live && !remoteCamOff && <div className="flex-1" />}
+          {call.video && fxOpen && !camOff && callFxSupported && (
+            <div className="relative z-10 flex gap-2 overflow-x-auto no-scrollbar px-4 pb-2" data-noswipe>
+              {CALL_FX.map(x => <button key={x.k} onClick={() => void applyFx(x.k)} className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold active:scale-95 transition-transform ${fx === x.k ? 'bg-white text-gray-900' : 'bg-white/15 text-white backdrop-blur'}`}>{x.l}</button>)}
+            </div>
+          )}
           <div className="relative z-10 flex items-center justify-center gap-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-6 flex-wrap px-4">
             {incoming ? (
               <>
@@ -12429,6 +12583,7 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
                 <button onClick={() => { const r = roomRef.current; if (!r) return; void r.localParticipant.setMicrophoneEnabled(muted); setMuted(!muted); }} className={`${btn} ${muted ? 'bg-white' : 'bg-white/15'}`} aria-label="كتم">{muted ? <MicOff size={24} color="#111" /> : <Mic size={24} color="#fff" />}</button>
                 <button onClick={() => setSpeaker(v => !v)} className={`${btn} ${speaker ? 'bg-white' : 'bg-white/15'}`} aria-label={speaker ? 'سماعة الأذن' : 'سبيكر'}>{speaker ? <Volume2 size={24} color="#111" /> : <CallIcon size={24} color="#fff" />}</button>
                 {call.video && <button onClick={() => { const r = roomRef.current; if (!r) return; void r.localParticipant.setCameraEnabled(camOff); setCamOff(!camOff); }} className={`${btn} ${camOff ? 'bg-white' : 'bg-white/15'}`} aria-label="الكاميرا"><VideoOff size={24} color={camOff ? '#111' : '#fff'} /></button>}
+                {call.video && !camOff && callFxSupported && live && <button onClick={() => setFxOpen(v => !v)} className={`${btn} ${fxOpen || fx !== 'none' ? 'bg-white' : 'bg-white/15'}`} aria-label="فلاتر"><Sparkles size={24} color={fxOpen || fx !== 'none' ? '#111' : '#fff'} /></button>}
                 {call.video && !camOff && <button onClick={() => void flipCamera()} className={`${btn} bg-white/15`} aria-label="قلب الكاميرا"><SwitchCamera size={24} color="#fff" /></button>}
                 {canShare && live && <button onClick={() => void toggleShare()} className={`${btn} ${sharing ? 'bg-white' : 'bg-white/15'}`} aria-label="مشاركة الشاشة"><ScreenShare size={24} color={sharing ? '#111' : '#fff'} /></button>}
                 <button onClick={() => endRef.current(true)} className={`${btn} bg-red-500`} aria-label="إنهاء"><HangUpIcon size={26} color="#fff" /></button>
@@ -12661,7 +12816,10 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
     const next = !notifyOf(id);
     const setN = (v: boolean) => setSubRows(r => r.map(x => (x.user_id === currentUser.id && x.channel_id === id ? { ...x, notify: v } : x)));
     setN(next);
-    if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') { try { await Notification.requestPermission(); } catch { /* ignore */ } }
+    if (next) {
+      const r = await enablePush().catch(() => 'error' as const); // asks permission and saves this device's push subscription
+      if (r === 'denied' || r === 'unsupported') { setN(false); window.alert(r === 'denied' ? 'الإشعارات مقفولة من إعدادات الجهاز. فعّلها من إعدادات المتصفح للموقع وجرّب تاني.' : 'جهازك أو متصفحك مش بيدعم الإشعارات. على الآيفون ضيف التطبيق للشاشة الرئيسية الأول.'); return; }
+    }
     const { error } = await supabase.from('channel_subs').update({ notify: next }).eq('user_id', currentUser.id).eq('channel_id', id);
     if (error) setN(!next);
   };
@@ -12823,7 +12981,7 @@ function VideosTab({ posts, setPosts, users, currentUser, setUsers, onOpenProfil
             <div className="text-xs text-gray-400">{subsOf(channelUser.id)} مشترك · {videos.filter(v => v.userId === channelUser.id).length} فيديو</div>
           </div>
           {channelUser.id !== currentUser.id && <button onClick={() => void toggleSub(channelUser.id)} className={`px-4 py-1.5 rounded-full text-sm font-semibold inline-flex items-center gap-1.5 ${isSub(channelUser.id) ? 'kan-chip' : 'kan-chip-on'}`}>{isSub(channelUser.id) ? <><Bell size={15} />مشترك</> : 'اشتراك'}</button>}
-          {channelUser.id !== currentUser.id && isSub(channelUser.id) && <button onClick={() => void toggleNotify(channelUser.id)} aria-label="إشعارات القناة" title={notifyOf(channelUser.id) ? 'إيقاف إشعارات القناة' : 'تفعيل إشعارات القناة'} className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${notifyOf(channelUser.id) ? 'kix-grad' : 'bg-gray-800'}`}>{notifyOf(channelUser.id) ? <Bell size={17} color="#fff" /> : <BellOff size={17} color="#fff" />}</button>}
+          {channelUser.id !== currentUser.id && isSub(channelUser.id) && <button onClick={() => void toggleNotify(channelUser.id)} aria-label="إشعارات القناة" title={notifyOf(channelUser.id) ? 'إيقاف إشعارات القناة' : 'تفعيل إشعارات القناة'} className={`h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-sm font-bold text-white shrink-0 active:scale-95 transition-transform ${notifyOf(channelUser.id) ? 'kix-grad' : 'bg-gray-800'}`}>{notifyOf(channelUser.id) ? <Bell size={16} color="#fff" /> : <BellOff size={16} color="#fff" />}{notifyOf(channelUser.id) ? 'الإشعارات مفعّلة' : 'تفعيل الإشعارات'}</button>}
           <button onClick={() => setChannel(null)} className="p-1.5 text-gray-400" aria-label="إغلاق القناة"><X size={18} /></button>
         </div>
       ) : (
@@ -13133,6 +13291,7 @@ function MusicLibrary({ onPick, onDevice, onClose }: { onPick: (t: { url: string
 
 // Lyrics for a reel: the words follow the chosen verse (not the start of the song), with size / font / colour / look.
 function ReelLyricsStudio({ file, src, name, start, end, bgUrl, bgType, onPack }: { file?: File; src?: string; name: string; start: number; end: number; bgUrl: string; bgType: 'image' | 'video'; onPack: (p: StoryLy | null) => void }) {
+  useNoGesture();
   const [url] = useState(() => src ?? URL.createObjectURL(file as File));
   useEffect(() => () => { if (!src) URL.revokeObjectURL(url); }, [url, src]);
   const [ly, setLy] = useState<LyState>({ on: false, raw: [], off: 0, st: 0, c: '#ffffff', p: { x: 50, y: 70, s: 1 }, f: 0 });
@@ -14501,6 +14660,7 @@ function drawFaceFxGeo(ctx: CanvasRenderingContext2D, fx: number, lm: FaceLm, g:
 }
 
 function KixStudio({ onClose, onUse }: { onClose: () => void; onUse: (file: File, dest: 'story' | 'post' | 'reel' | 'video', track: StudioTrack | null) => void }) {
+  useNoGesture();
   useBackLayer(true, onClose);
   const vref = useRef<HTMLVideoElement>(null);
   const cref = useRef<HTMLCanvasElement>(null);
@@ -14972,6 +15132,7 @@ function VideoPublishSettings({ descLen, onChange }: { descLen: number; onChange
   );
 }
 function CreatePost({ currentUser, setPosts, users = [] }: {
+  useNoGesture();
   users?: User[];
   currentUser: User;
   setPosts: React.Dispatch<React.SetStateAction<Post[]>>;
@@ -16264,7 +16425,7 @@ function PermissionsPanel() {
       void (async () => {
         try {
           const reg = await navigator.serviceWorker.getRegistration(import.meta.env.BASE_URL as string);
-          await reg?.showNotification('KIX', { body: 'ده إشعار منبثق تجريبي 🔔 لو شفته فوق الشاشة يبقى كل حاجة تمام', tag: 'kix-popup-test', renotify: true, requireInteraction: true, vibrate: [200, 100, 200, 100, 200], icon: `${import.meta.env.BASE_URL as string}icon-192.png`, badge: `${import.meta.env.BASE_URL as string}badge-96.png`, dir: 'rtl', lang: 'ar' } as NotificationOptions);
+          await reg?.showNotification('KIX', { body: 'ده إشعار منبثق تجريبي 🔔 لو شفته فوق الشاشة يبقى كل حاجة تمام', tag: 'kix-popup-test', renotify: true, requireInteraction: true, vibrate: [200, 100, 200, 100, 200], icon: notifIcon(), badge: `${import.meta.env.BASE_URL as string}badge-96.png`, dir: 'rtl', lang: 'ar' } as NotificationOptions);
         } catch { setTestMsg('تعذّر عرض الإشعار. تأكد إن إذن الإشعارات مسموح.'); }
       })();
     }, 8000);
@@ -16331,7 +16492,7 @@ function NotificationSettings() {
   const sendTest = async () => {
     try {
       const reg = await navigator.serviceWorker.getRegistration(import.meta.env.BASE_URL as string);
-            await reg?.showNotification('KIX', { body: 'الإشعارات تعمل على هذا الجهاز ✅', tag: 'kan-test', renotify: true, silent: false, vibrate: [200, 100, 200], requireInteraction: true, badge: `${import.meta.env.BASE_URL as string}badge-96.png`, icon: `${import.meta.env.BASE_URL as string}icon-192.png` } as NotificationOptions);
+            await reg?.showNotification('KIX', { body: 'الإشعارات تعمل على هذا الجهاز ✅', tag: 'kan-test', renotify: true, silent: false, vibrate: [200, 100, 200], requireInteraction: true, badge: `${import.meta.env.BASE_URL as string}badge-96.png`, icon: notifIcon() } as NotificationOptions);
       setMessage('لو الإشعار نزل في الشريط فقط: اضغط عليه ضغطة طويلة ← ⚙ (الإعدادات) ← اختر «عاجل / الظهور على الشاشة» وفعّل الصوت، فينزل منسدلاً بعد كده.');
     } catch (e) {
       console.error(e);
@@ -16652,6 +16813,7 @@ function AccountsCard({ currentUser }: { currentUser: User }) {
 type EdItem = { id: string; k: 'e' | 'i'; v: string; x: number; y: number; s: number };
 // Photo editor (opens on top of the send preview): draw, colour filters, emoji, stickers. "تم" keeps the edit, "إرسال" sends right away.
 function MediaEditor({ file, onDone, onDelete, onCancel, onSend }: { file: File; onDone: (f: File) => void; onDelete: () => void; onCancel: () => void; onSend?: (f: File) => void }) {
+  useNoGesture();
   useBackLayer(true, onCancel);
   const cvs = useRef<HTMLCanvasElement>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -16856,6 +17018,7 @@ function MediaEditor({ file, onDone, onDelete, onCancel, onSend }: { file: File;
 
 // ============ Draw studio: a small page of its own (Settings > Draw). Hold the screen still with one finger, draw with the other. ============
 function DrawStudio({ onClose }: { onClose: () => void }) {
+  useNoGesture();
   useBackLayer(true, onClose);
   const cvs = useRef<HTMLCanvasElement>(null);
   const [color, setColor] = useState('#ffffff');
@@ -19960,7 +20123,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   const [toolsOpen, setToolsOpen] = useState(false);
   const [locSheet, setLocSheet] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
-  const [limit, setLimit] = useState(30);
+  const [limit, setLimit] = useState(18); // fewer bubbles on first paint = the chat opens faster; older ones load as you scroll up
   const [sel, setSel] = useState<string[] | null>(null);
   const [burst, setBurst] = useState<{ id: string; e: string; k: number } | null>(null);
   const stickerStart = false; // stickers now live only inside the emoji panel (its stickers tab)
@@ -20417,7 +20580,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   };
 
   // Files sent together (same sender, within two minutes, no text) are shown as one album bubble.
-  const albumMap = (() => {
+  const albumMap = useMemo(() => {
     const first = new Map<string, Message[]>();
     const hidden = new Set<string>();
     let run: Message[] = [];
@@ -20433,7 +20596,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     }
     flush();
     return { first, hidden };
-  })();
+  }, [messages]);
   const deleteAlbum = async (items: Message[]) => {
     if (!conversation || !(await kanConfirm('حذف كل ملفات الألبوم للجميع؟'))) return;
     const convId = conversation.id;
@@ -20843,7 +21006,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
               <button
                 onPointerDown={e => e.preventDefault()}
                 onMouseDown={e => e.preventDefault()}
-                onClick={() => { if (emojiOpen) { setEmojiOpen(false); inputRef.current?.focus(); } else { setToolsOpen(false); inputRef.current?.blur(); setEmojiOpen(true); } }}
+                onClick={() => { if (emojiOpen) { setEmojiOpen(false); inputRef.current?.focus(); } else { setToolsOpen(false); openEmojiAfterKbDown(() => setEmojiOpen(true)); } }}
                 className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-colors active:scale-90 ${emojiOpen ? 'bg-yellow-400/20 text-yellow-300' : 'bg-gray-800 text-gray-300 hover:text-white'}`}
                 aria-label="إيموجي"
               ><Smile size={20} /></button>
@@ -20870,7 +21033,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
           <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
           <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
-          {emojiOpen && <EmojiPicker key={stickerStart ? 's' : 'e'} docked onPick={insertEmoji} onClose={() => setEmojiOpen(false)} startOnStickers={stickerStart} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
+          {emojiOpen && <EmojiPicker key={stickerStart ? 's' : 'e'} docked gridH={emojiGridH()} onPick={insertEmoji} onClose={() => setEmojiOpen(false)} startOnStickers={stickerStart} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
         </div>
       )}
       {viewer && <ImageViewer src={viewer.src} name={viewer.name} gallery={messages.flatMap(x => x.media && !isStickerName(x.media.name) && (x.media.type === 'image' || x.media.type === 'video') ? [{ src: x.media.url, name: x.media.name, type: x.media.type as 'image' | 'video' }] : [])} onClose={() => setViewer(null)} />}

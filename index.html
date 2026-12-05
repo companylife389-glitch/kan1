@@ -8,6 +8,7 @@
     <link rel="preconnect" href="https://evwcnzactameedcuoxmr.supabase.co" crossorigin />
     <link rel="dns-prefetch" href="https://evwcnzactameedcuoxmr.supabase.co" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://esm.sh" crossorigin />
     <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
     <link rel="icon" type="image/png" href="%BASE_URL%icon-192.png" />
     <link rel="apple-touch-icon" href="%BASE_URL%icon-192.png" />
@@ -53,7 +54,6 @@
           });
         };
         lock(document.documentElement);
-        new MutationObserver(function (ms) { ms.forEach(function (m) { m.addedNodes.forEach(lock); }); }).observe(document.documentElement, { childList: true, subtree: true });
         document.addEventListener('keydown', function (e) {
           if ((e.ctrlKey || e.metaKey) && /^(c|x)$/i.test(e.key) ) e.preventDefault();
         }, true);
@@ -96,7 +96,21 @@
           });
         };
         noAuto(document.documentElement);
-        new MutationObserver(function (ms) { ms.forEach(function (m) { m.addedNodes.forEach(noAuto); }); }).observe(document.documentElement, { childList: true, subtree: true });
+        // One observer for everything that needs to touch newly added nodes; work is batched to once per frame.
+        var pending = [], queued = false;
+        var flushAdded = function () {
+          queued = false; var list = pending; pending = [];
+          for (var i = 0; i < list.length; i++) {
+            var n = list[i]; if (!n.isConnected) continue;
+            lock(n); noAuto(n);
+            var imgs = n.tagName === 'IMG' ? [n] : (n.querySelectorAll ? [].slice.call(n.querySelectorAll('img:not([loading])')) : []);
+            for (var k = 0; k < imgs.length; k++) imgs[k].setAttribute('loading', 'lazy');
+          }
+        };
+        new MutationObserver(function (ms) {
+          for (var i = 0; i < ms.length; i++) { var add = ms[i].addedNodes; for (var k = 0; k < add.length; k++) if (add[k].nodeType === 1) pending.push(add[k]); }
+          if (!queued && pending.length) { queued = true; requestAnimationFrame(flushAdded); }
+        }).observe(document.documentElement, { childList: true, subtree: true });
         document.addEventListener('focusin', function (e) { if (isText(e.target)) kbEl = e.target; }, true);
         document.addEventListener('focusout', function (e) {
           if (e.target !== kbEl || e.relatedTarget || Date.now() > kbUntil) return;
@@ -113,9 +127,9 @@
         if (get('kix-reduce-motion', '0') === '1') de.setAttribute('data-reduce-motion', '1');
         var f = get('kix-font', 'm'); if (f === 's' || f === 'l') de.setAttribute('data-font', f);
         // Splash screen follows the saved theme (before the app code loads).
-        var TH = { kan: ['#12122b', '#6a5fd6'], light: ['#f3f3f7', '#6366f1'], dark: ['#101015', '#5b5ef4'], ocean: ['#0d1a24', '#4aa8d8'], forest: ['#0f1a15', '#4fae86'], sunset: ['#1b1416', '#d4805a'], rose: ['#1a1319', '#cf6fa0'], graphite: ['#141416', '#8b8fa0'], midnight: ['#0a0f1e', '#6b74e0'], aurora: ['#0b1a1c', '#2bb7a7'], ember: ['#1a1410', '#e0903f'], lavender: ['#15131f', '#a58bf0'], mocha: ['#17120f', '#c08a62'], coral: ['#1a1216', '#ff7a6b'], whatsapp: ['#0b141a', '#00a884'], telegram: ['#0e1621', '#2b7cd3'], neon: ['#0a0a14', '#ff2d95'], gold: ['#14110a', '#d4a017'] };
+        var TH = { kan: ['#12122b', '#6a5fd6'], light: ['#f3f3f7', '#6366f1'], dark: ['#101015', '#5b5ef4'], ocean: ['#0d1a24', '#4aa8d8'], forest: ['#0f1a15', '#4fae86'], sunset: ['#1b1416', '#d4805a'], rose: ['#1a1319', '#cf6fa0'], graphite: ['#141416', '#8b8fa0'], midnight: ['#0a0f1e', '#6b74e0'], aurora: ['#0b1a1c', '#2bb7a7'], ember: ['#1a1410', '#e0903f'], lavender: ['#15131f', '#a58bf0'], mocha: ['#17120f', '#c08a62'], coral: ['#1a1216', '#ff7a6b'], galaxy: ['#070b1f', '#7b5cff'], royal: ['#1a0a12', '#d4a437'], sakura: ['#1c1118', '#ff7eb6'], glacier: ['#08141c', '#38bdf8'], matrix: ['#040b06', '#22ff77'], nebula: ['#120a22', '#a855f7'], volcano: ['#150a0a', '#ff4d2e'], whatsapp: ['#0b141a', '#00a884'], telegram: ['#0e1621', '#2b7cd3'], neon: ['#0a0a14', '#ff2d95'], gold: ['#14110a', '#d4a017'] };
         var th = TH[get('kan-theme', 'kan')];
-        if (th) { de.style.setProperty('--kix-sp-b', th[1]); de.style.setProperty('--kix-sp-a', th[1] + '40'); de.style.backgroundColor = th[0]; document.body && (document.body.style.backgroundColor = th[0]); var st = document.createElement('style'); st.textContent = 'html,body{background-color:' + th[0] + '!important}'; document.head.appendChild(st); }
+        if (th) { var mc = document.querySelector('meta[name="theme-color"]'); if (mc) mc.setAttribute('content', th[0]); de.style.setProperty('--kix-sp-b', th[1]); de.style.setProperty('--kix-sp-a', th[1] + '40'); de.style.backgroundColor = th[0]; document.body && (document.body.style.backgroundColor = th[0]); var st = document.createElement('style'); st.textContent = 'html,body{background-color:' + th[0] + '!important}'; document.head.appendChild(st); }
         var bb = get('kix-bubble', 'classic'); if (bb === 'solid' || bb === 'soft') de.setAttribute('data-bubble', bb);
         window.addEventListener('DOMContentLoaded', function () {
           var off = document.createElement('div'); off.id = 'kix-offline'; off.textContent = 'لا يوجد اتصال بالإنترنت'; document.body.appendChild(off);
@@ -135,11 +149,7 @@
           if (get('kix-haptics', '1') === '0' || e.pointerType !== 'touch' || !navigator.vibrate) return;
           var t = e.target; if (t && t.closest && t.closest('button,[role="button"],a')) { try { navigator.vibrate(6); } catch (x) {} }
         }, { passive: true, capture: true });
-        new MutationObserver(function (ms) { ms.forEach(function (m) { m.addedNodes.forEach(function (n) {
-          if (n.nodeType !== 1) return;
-          var imgs = n.tagName === 'IMG' ? [n] : (n.querySelectorAll ? [].slice.call(n.querySelectorAll('img')) : []);
-          imgs.forEach(function (i) { if (!i.hasAttribute('loading')) i.setAttribute('loading', 'lazy'); });
-        }); }); }).observe(document.documentElement, { childList: true, subtree: true });
+
       })();
     </script>
     <script>
@@ -151,6 +161,28 @@
         var clear = function () { try { ms.metadata = null; ms.playbackState = 'none'; acts.forEach(function (a) { try { ms.setActionHandler(a, null); } catch (e) {} }); } catch (e) {} };
         clear();
         ['play', 'playing', 'loadedmetadata'].forEach(function (n) { document.addEventListener(n, clear, true); });
+      })();
+    </script>
+    <script>
+      // One sound at a time + silence in the background: starting any video/audio pauses the others, and everything
+      // pauses when you leave the app (call audio and elements marked data-keep-playing are never touched).
+      (function () {
+        var keep = function (m) { return !!(m.srcObject || m.hasAttribute('data-keep-playing') || (m.closest && m.closest('[data-keep-playing]'))); };
+        var paused = [];
+        document.addEventListener('play', function (e) {
+          var t = e.target; if (!t || (t.tagName !== 'VIDEO' && t.tagName !== 'AUDIO') || keep(t)) return;
+          [].slice.call(document.querySelectorAll('video,audio')).forEach(function (m) {
+            if (m !== t && !m.paused && !keep(m)) { try { m.pause(); } catch (x) {} }
+          });
+        }, true);
+        var leave = function () {
+          paused = [];
+          [].slice.call(document.querySelectorAll('video,audio')).forEach(function (m) {
+            if (!m.paused && !keep(m)) { paused.push(m); try { m.pause(); } catch (x) {} }
+          });
+        };
+        document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') leave(); });
+        window.addEventListener('pagehide', leave);
       })();
     </script>
     <script>

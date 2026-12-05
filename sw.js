@@ -2,7 +2,18 @@
 const STATIC_CACHE = 'kix-static-v1'; // the app's own built files (their names change with every update)
 const IMG_CACHE = 'kix-img-v1'; // sticker / emoji pictures from the CDN
 const MKT_CACHE = 'kix-market-v1'; // product / brand pictures from the market bucket (file names are unique, so they never change)
-const KEEP = [STATIC_CACHE, IMG_CACHE, MKT_CACHE];
+const THEME_CACHE = 'kix-theme-v1'; // the current theme's app icon (the app sends it; used for notifications)
+const KEEP = [STATIC_CACHE, IMG_CACHE, MKT_CACHE, THEME_CACHE];
+const THEME_KEY = 'https://kix.invalid/theme-icon';
+async function themeIcon() {
+  try { const hit = await (await caches.open(THEME_CACHE)).match(THEME_KEY); return hit ? await hit.text() : ''; } catch (e) { return ''; }
+}
+self.addEventListener('message', (event) => {
+  const d = event.data || {};
+  if (d.kix === 'theme-icon' && typeof d.png === 'string' && d.png.startsWith('data:image/png')) {
+    event.waitUntil(caches.open(THEME_CACHE).then((c) => c.put(THEME_KEY, new Response(d.png))).catch(() => undefined));
+  }
+});
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
   const keys = await caches.keys();
@@ -28,6 +39,7 @@ self.addEventListener('push', (event) => {
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const inFront = windows.some((w) => w.visibilityState === 'visible' && w.focused);
       const tag = data.tag || 'kan-message';
+      const appIcon = (await themeIcon()) || 'icon-192.png'; // themed app icon when the app has sent one
       const isCall = data.type === 'call' && data.call; // incoming call: ring with Answer / Decline buttons
       const show = (icon, quiet) => self.registration.showNotification(data.title || 'KIX', {
         body: data.body || '',
@@ -47,14 +59,14 @@ self.addEventListener('push', (event) => {
       if (inFront) {
         // The app is open and in front: it plays its own sound (and shows its own call screen). iPhone and some Android phones
         // require every push to show something, so it is shown silently and removed right away.
-        try { await show('icon-192.png', true); } catch (e) { /* ignore */ }
+        try { await show(appIcon, true); } catch (e) { /* ignore */ }
         await new Promise((r) => setTimeout(r, 1200));
         try { (await self.registration.getNotifications({ tag })).forEach((n) => n.close()); } catch (e) { /* ignore */ }
         return;
       }
       // App closed or in the background: the notification drops down over the screen with sound and vibration.
       // For a call the caller's picture is loaded first (briefly), so the ringing notification shows it from the start.
-      let icon = 'icon-192.png';
+      let icon = appIcon;
       if (isCall && data.icon) {
         try {
           const ctrl = new AbortController();
