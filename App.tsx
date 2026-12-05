@@ -4757,7 +4757,7 @@ function PlannerReminders({ userId }: { userId: string }) {
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
         for (const t of fire) {
           const opts = { body: t.note || 'حان وقت المهمة', tag: `plan-${t.id}`, icon: notifIcon(), badge: BADGE_URL, renotify: true, dir: 'rtl', lang: 'ar' } as NotificationOptions;
-          void getServiceWorker().then(reg => (reg ? reg.showNotification(`⏰ ${t.title}`, opts) : new Notification(`⏰ ${t.title}`, opts))).catch(() => undefined);
+          void getServiceWorker().then(async reg => { if (reg) await reg.showNotification(`⏰ ${t.title}`, opts); else new Notification(`⏰ ${t.title}`, opts); }).catch(() => undefined);
         }
       }
     };
@@ -5034,6 +5034,7 @@ function NotificationsTab({ currentUser, users, notifications, setNotifications,
     reply: { icon: <Reply size={12} />, tint: 'bg-violet-500', text: n => `ردّ على تعليقك${n.snippet ? `: ${n.snippet}` : ''}` },
     follow: { icon: <User size={12} />, tint: 'bg-emerald-500', text: () => 'بدأ بمتابعتك' },
     group_add: { icon: <Users size={12} />, tint: 'bg-amber-500', text: n => `أضافك إلى مجموعة ${n.snippet}` },
+    new_video: { icon: <Film size={12} />, tint: 'bg-pink-500', text: n => `نزّل فيديو جديد${n.snippet ? `: ${n.snippet}` : ''}` },
   };
 
   const [growN, growNRef] = useGrowList(notifications.length, 30);
@@ -6179,7 +6180,7 @@ function StoryComposer({ file, currentUser, users, onClose, onDone, sharedPostId
   const [pct, setPct] = useState(0);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const [tool, setTool] = useState<'' | 'text' | 'sticker' | 'poll' | 'ask' | 'aud' | 'sched' | 'filter' | 'music' | 'frame'>(file.name === 'kix-text-story.jpg' ? 'text' : 'filter');
+  const [tool, setTool] = useState<'' | 'text' | 'sticker' | 'poll' | 'ask' | 'aud' | 'sched' | 'filter' | 'music' | 'frame' | 'draw' | 'count' | 'dur' | 'tags'>(file.name === 'kix-text-story.jpg' ? 'text' : 'filter');
   const [music, setMusic] = useState<File | null>(initialMusic?.file ?? null);
   const [mStart, setMStart] = useState(initialMusic?.start ?? 0);
   const [mEnd, setMEnd] = useState(initialMusic?.end ?? 0);
@@ -13813,7 +13814,6 @@ function LocationPicker({ onPick, onClose }: { onPick: (l: GeoLoc) => void; onCl
 }
 
 // ============ KIX Studio: camera with colour filters, face filters and a music clip to lip-sync to ============
-type FaceLm = { x: number; y: number }[];
 // Colour looks in the studio are Cloudinary's (see CLOUD_LOOKS); the live camera only shows a light CSS hint, the real look is applied to the captured photo / clip.
 const STUDIO_CF: { n: string; css: string; tint?: [string, number]; sp?: [string, string]; v?: number; bl?: number; gr?: number; lk?: string }[] = [{ n: '', css: '' }];
 const LOOK_PREVIEW: Record<string, string> = { bw: 'grayscale(1)', sepia: 'sepia(.9)', vivid: 'saturate(1.45) contrast(1.08)', warm: 'sepia(.25) saturate(1.2) hue-rotate(-8deg)', cool: 'hue-rotate(12deg) saturate(.95) brightness(1.03)', fade: 'contrast(.88) saturate(.8) brightness(1.08)', noir: 'grayscale(1) contrast(1.3)', vintage: 'sepia(.5) contrast(.9)' };

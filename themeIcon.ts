@@ -60,23 +60,81 @@ function setLink(rel: string, href: string, type?: string, sizes?: string) {
 }
 
 let token = 0;
+let pngNow = '';
+/** The current themed icon as a PNG data URL (192px) - for notifications. Empty until the first draw finishes. */
+export const themedPngUrl = () => pngNow;
+
+function drawPng(key: string, size: number): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = size;
+        c.getContext('2d')!.drawImage(img, 0, 0, size, size);
+        resolve(c.toDataURL('image/png'));
+      } catch { resolve(''); }
+    };
+    img.onerror = () => resolve('');
+    img.src = svgUrl(key);
+  });
+}
+
+// ---- Install icon (home screen / desktop): a per-theme web manifest built on the fly from the real one. ----
+let manifestHref = '';
+let baseManifest: Promise<any> | null = null;
+let lastBlob = '';
+let manifestTimer: number | undefined;
+function loadBaseManifest() {
+  if (baseManifest) return baseManifest;
+  const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  manifestHref = link?.href || '';
+  baseManifest = manifestHref ? fetch(manifestHref).then((r) => r.json()).catch(() => null) : Promise.resolve(null);
+  return baseManifest;
+}
+function scheduleManifest(key: string, my: number) {
+  window.clearTimeout(manifestTimer);
+  manifestTimer = window.setTimeout(async () => {
+    try {
+      const base = await loadBaseManifest();
+      if (!base || my !== token) return;
+      const [p192, p512] = await Promise.all([drawPng(key, 192), drawPng(key, 512)]);
+      if (!p192 || !p512 || my !== token) return;
+      const abs = (u?: string) => (u ? new URL(u, manifestHref).href : u);
+      const pal = ICON_PALETTES[key] ?? ICON_PALETTES.kan;
+      const m = { ...base, theme_color: pal.bg, background_color: pal.bg } as any;
+      m.start_url = abs(base.start_url || '.'); m.scope = abs(base.scope || '.'); if (base.id) m.id = abs(base.id);
+      m.icons = [
+        { src: p192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: p512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+      ];
+      if (Array.isArray(m.shortcuts)) m.shortcuts = m.shortcuts.map((x: any) => { const { icons, ...rest } = x; return { ...rest, url: abs(x.url) }; });
+      const url = URL.createObjectURL(new Blob([JSON.stringify(m)], { type: 'application/manifest+json' }));
+      const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+      if (link) link.href = url;
+      if (lastBlob) URL.revokeObjectURL(lastBlob);
+      lastBlob = url;
+    } catch { /* keep the normal manifest */ }
+  }, 800);
+}
+
+/** Tells the service worker which icon notifications should use (it cannot read localStorage or draw). */
+function sendToSw(png: string) {
+  try {
+    if (!png || !('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.getRegistration().then((r) => (r?.active || navigator.serviceWorker.controller)?.postMessage({ kix: 'theme-icon', png })).catch(() => undefined);
+  } catch { /* ignore */ }
+}
+
 /** Call whenever the theme changes. Safe to call many times. */
 export function applyThemeIcon(key: string) {
   if (typeof document === 'undefined') return;
   const my = ++token;
   document.querySelectorAll('link[rel="icon"]:not([data-kix-icon]),link[rel="apple-touch-icon"]:not([data-kix-icon])').forEach(l => l.remove());
   setLink('icon', svgUrl(key), 'image/svg+xml'); // tab icon: instant
-  // iOS needs a PNG for the home-screen icon, so draw the SVG onto a canvas.
-  const img = new Image();
-  img.onload = () => {
-    if (my !== token) return;
-    try {
-      const c = document.createElement('canvas'); c.width = c.height = 180;
-      c.getContext('2d')!.drawImage(img, 0, 0, 180, 180);
-      setLink('apple-touch-icon', c.toDataURL('image/png'), undefined, '180x180');
-    } catch { /* canvas blocked: keep the SVG icon */ }
-  };
-  img.src = svgUrl(key);
+  // iOS needs a PNG for the home-screen icon, and notifications need a PNG too, so draw the SVG onto a canvas.
+  drawPng(key, 180).then((png) => { if (my === token && png) setLink('apple-touch-icon', png, undefined, '180x180'); });
+  drawPng(key, 192).then((png) => { if (my === token && png) { pngNow = png; sendToSw(png); } });
+  scheduleManifest(key, my);
 }
 
 /** Same icon as a data URL, for the in-app logo (<img src=...>). */
