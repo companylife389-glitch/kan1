@@ -1055,6 +1055,26 @@ async function okToLeave(): Promise<boolean> {
   const busy = pubList.some(j => j.status === 'run') || downList.some(j => j.status === 'run');
   return !busy || await kanConfirm('فيه ملفات لسه بتترفع أو بتنزل، ولو بدّلت الحساب هتقف. تكمل؟');
 }
+let kixHold = 0;
+let kixHeld = false;
+function openAccountSheet() {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,.6);display:flex;align-items:flex-end';
+  const box = el.appendChild(document.createElement('div'));
+  box.dir = 'rtl';
+  box.style.cssText = 'width:100%;max-height:60vh;overflow:auto;background:#111827;color:#fff;border-radius:24px 24px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))';
+  const row = (label: string, pic: string | undefined, run: () => void) => {
+    const b = box.appendChild(document.createElement('button'));
+    b.style.cssText = 'display:flex;align-items:center;gap:12px;width:100%;padding:12px;font-weight:700;text-align:start';
+    if (pic) { const i = b.appendChild(document.createElement('img')); i.src = pic; i.style.cssText = 'width:40px;height:40px;border-radius:50%;object-fit:cover'; }
+    b.appendChild(document.createTextNode(label));
+    b.onclick = () => { el.remove(); run(); };
+  };
+  readAccounts().forEach(a => row(a.name || 'حساب', a.avatar, () => { void switchToAccount(a.id); }));
+  row('＋ إضافة حساب', undefined, () => { void addAnotherAccount(); });
+  el.onclick = e => { if (e.target === el) el.remove(); };
+  document.body.appendChild(el);
+}
 async function switchToAccount(id: string): Promise<boolean> {
   const acc = readAccounts().find(a => a.id === id);
   if (!acc || !(await okToLeave())) return false;
@@ -2037,7 +2057,7 @@ function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: 
         onTouchEnd={e => { const x0 = sx.current; sx.current = null; if (x0 == null || zoomed) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 60) go(i + (dx < 0 ? 1 : -1)); }}
       >
         <ZoomBox key={cur.url || cur.file.name} onScaled={setZoomed}>
-          {cur.kind === 'image' ? <img src={cur.url} alt="" draggable={false} className="max-w-full max-h-full object-contain select-none" />
+          {cur.kind === 'image' ? <img loading="lazy" decoding="async" src={cur.url} alt="" draggable={false} className="max-w-full max-h-full object-contain select-none" />
             : cur.kind === 'video' ? <video ref={vRef} src={cur.url} controls playsInline className="max-w-full max-h-full"
               onLoadedMetadata={e => { const d = e.currentTarget.duration; if (isFinite(d) && d > 0) patchCur({ dur: d, s: cur.s ?? 0, e: cur.e ?? d }); }}
               onTimeUpdate={e => { const v = e.currentTarget; if (cur.e !== undefined && v.currentTime >= cur.e) { v.pause(); v.currentTime = cur.s ?? 0; } }} />
@@ -2051,7 +2071,7 @@ function MediaSendPreview({ files, onSend, onCancel }: { files: File[]; onSend: 
         <div className="flex gap-2 px-3 py-2 overflow-x-auto shrink-0 no-scrollbar">
           {items.map((x, k) => (
             <button key={x.url + k} onClick={() => go(k)} className={`relative shrink-0 w-12 h-12 rounded-lg overflow-hidden bg-white/10 ${k === i ? 'ring-2 ring-white' : 'opacity-60'}`}>
-              {x.kind === 'image' ? <img src={x.url} alt="" className="w-full h-full object-cover" /> : x.kind === 'video' ? <video src={x.url} className="w-full h-full object-cover" /> : <FileText size={20} color="#fff" className="m-auto mt-3" />}
+              {x.kind === 'image' ? <img loading="lazy" decoding="async" src={x.url} alt="" className="w-full h-full object-cover" /> : x.kind === 'video' ? <video src={x.url} className="w-full h-full object-cover" /> : <FileText size={20} color="#fff" className="m-auto mt-3" />}
             </button>
           ))}
         </div>
@@ -2814,6 +2834,14 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
           kixFastOffUntil = Date.now() + 4_000;
         } catch { kixFastOffUntil = Date.now() + 4_000; }
       }
+      // Groq backup with web search (text questions only)
+      if (!sendImgs.length) {
+        try {
+          const g = await kixTimeout(supabase.functions.invoke('kan-ai-groq', { body: { query: (postCtx?.kind === 'text' ? `[المنشور المقصود: ${postCtx.caption.slice(0, 1200)}]\n` : '') + q, history: hist.slice(-4) } }));
+          const gd = g.data as { response?: string; sources?: AISource[] } | null;
+          if (!g.error && gd?.response) { patch(sid, t => [...t, { role: 'ai', text: kixTidy(gd.response!), sources: gd.sources }]); return; }
+        } catch { /* fall through to kan-ai */ }
+      }
       const { data, error: fnError } = await kixTimeout(supabase.functions.invoke('kan-ai', {
         body: {
           query: (note.trim() ? `[معلومات ثابتة عن المستخدم، التزم بيها دايماً: ${note.trim().slice(0, 500)}]\n` : '') + (postCtx?.kind === 'text' ? `[المنشور المقصود: ${postCtx.caption.slice(0, 1200)}]\n` : '') + (sendFromVideo ? '[الصور المرفقة لقطات متتالية من فيديو واحد] ' : '') + (q || 'حلّل الصورة وقولّي إيه فيها') + (live && !chatQ ? `\n[تعليمات: النهاردة ${now.toISOString().slice(0, 10)}. دوّر على النت وافتح صفحات المصادر وتأكد من الرقم من أكتر من مصدر قبل ما ترد، واذكر المصدر وتاريخ آخر تحديث.]` : ''),
@@ -3510,8 +3538,8 @@ function AnimationSettings({ uid }: { uid: string }) {
 }
 
 // ============ Emoji ============
-const MAX_FILE_MB = 5120; // any file (big ones go to Backblaze B2)
-const MAX_VIDEO_MB = 5120; // videos upload as-is, no compression
+const MAX_FILE_MB = 10240; // any file (big ones go to Backblaze B2)
+const MAX_VIDEO_MB = 10240; // videos upload as-is, no compression
 const maxMbFor = (f: File) => (f.type.startsWith('video/') ? MAX_VIDEO_MB : MAX_FILE_MB);
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉'];
 
@@ -4700,7 +4728,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
               )}
             </div>
           <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
-          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
           {emojiOpen && <EmojiPicker docked gridH={emojiGridH()} onPick={em => setText(t => t + em)} onClose={() => setEmojiOpen(false)} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
           </div>
@@ -4727,7 +4755,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
         )}
         {infoOpen && <GroupInfoSheet group={group} users={users} me={currentUser} reload={reload} onClose={() => setInfoOpen(false)} onLeft={() => { setInfoOpen(false); void reload(); onBack(); }} />}
       </div>
-    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
+    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
     </div>
   );
 }
@@ -5111,7 +5139,7 @@ function NotificationsTab({ currentUser, users, notifications, setNotifications,
   };
 
   const meta: Record<NotifType, { icon: React.ReactNode; tint: string; text: (n: AppNotification) => string }> = {
-    like: { icon: <Heart size={12} fill="currentColor" />, tint: 'bg-rose-500', text: () => 'أعجب بمنشورك' },
+    like: { icon: <Heart size={12} fill="currentColor" />, tint: 'bg-rose-500', text: n => (n.commentId ? 'أعجب بتعليقك' : 'أعجب بمنشورك') },
     comment: { icon: <MessageCircle size={12} />, tint: 'bg-cyan-500', text: n => `علّق على منشورك${n.snippet ? `: ${n.snippet}` : ''}` },
     reply: { icon: <Reply size={12} />, tint: 'bg-violet-500', text: n => `ردّ على تعليقك${n.snippet ? `: ${n.snippet}` : ''}` },
     follow: { icon: <User size={12} />, tint: 'bg-emerald-500', text: () => 'بدأ بمتابعتك' },
@@ -5240,7 +5268,7 @@ function messagePreviewText(text: string, mediaType?: string | null): string {
 
 function notificationText(n: AppNotification): string {
   switch (n.type) {
-    case 'like': return 'أعجب بمنشورك';
+    case 'like': return n.commentId ? 'أعجب بتعليقك' : 'أعجب بمنشورك';
     case 'comment': return `علّق على منشورك${n.snippet ? `: ${n.snippet}` : ''}`;
     case 'reply': return `ردّ على تعليقك${n.snippet ? `: ${n.snippet}` : ''}`;
     case 'follow': return 'بدأ بمتابعتك';
@@ -9831,7 +9859,10 @@ function AppInner() {
                 <button
                   key={tab}
                   data-tab={tab}
-                  onClick={() => (tab === 'feed' ? onHomeTap() : tab !== 'reels' && activeTab === tab && !viewedUserId ? onTabRepeat(tab) : goTab(tab))}
+              onPointerDown={() => { kixHeld = false; if (tab === 'profile') kixHold = window.setTimeout(() => { kixHeld = true; openAccountSheet(); }, 450); }}
+              onPointerUp={() => clearTimeout(kixHold)} onPointerLeave={() => clearTimeout(kixHold)} onPointerCancel={() => clearTimeout(kixHold)}
+              onContextMenu={e => { if (tab === 'profile') e.preventDefault(); }}
+                  onClick={() => (kixHeld ? void (kixHeld = false) : tab === 'feed' ? onHomeTap() : tab !== 'reels' && activeTab === tab && !viewedUserId ? onTabRepeat(tab) : goTab(tab))}
                   className={`relative flex-1 min-w-0 flex flex-col items-center gap-0.5 px-0.5 py-1.5 mx-0.5 rounded-2xl transition-[transform,color,background-color] duration-200 ease-out active:scale-95 ${active ? 'text-white' : 'text-gray-400 hover:text-white'}`}
                 >
                   <Icon key={tab === 'feed' ? `hb${homeBounce}` : undefined} size={26} strokeWidth={active ? 2.4 : 2} className={`${active ? 'text-cyan-300' : ''} ${tab === 'feed' && homeRefreshing ? 'kan-home-spin' : tab === 'feed' && homeBounce > 0 ? 'kan-home-pop' : ''}`} />
@@ -10489,6 +10520,7 @@ function PostCarousel({ items, poster, onTap }: { items: NonNullable<Post['extra
   const [viewer, setViewer] = useState<{ src: string; name?: string } | null>(null);
   const [cur, setCur] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
+  const touch = useRef<{ x: number; y: number; left: number; i: number } | null>(null);
   const gallery: GalleryItem[] = items.filter(m => m.type !== 'file').map(m => ({ src: m.url, name: m.name, type: m.type as 'image' | 'video' }));
   const onScroll = () => {
     const el = ref.current;
@@ -10497,7 +10529,17 @@ function PostCarousel({ items, poster, onTap }: { items: NonNullable<Post['extra
   const jump = (i: number) => ref.current?.scrollTo({ left: i * (ref.current?.clientWidth ?? 0), behavior: 'smooth' });
   return (
     <div className="relative">
-      <div ref={ref} dir="ltr" onScroll={onScroll} className="flex overflow-x-auto snap-x snap-mandatory rounded-xl no-scrollbar" style={{ scrollbarWidth: 'none' }}>
+      <div ref={ref} dir="ltr" onScroll={onScroll}
+        onTouchStart={e => { const t = e.touches[0]; touch.current = { x: t.clientX, y: t.clientY, left: e.currentTarget.scrollLeft, i: cur }; }}
+        onTouchEnd={e => {
+          const st = touch.current, t = e.changedTouches[0]; touch.current = null;
+          if (!st) return;
+          const dx = t.clientX - st.x, el = e.currentTarget;
+          // backup for when the browser does not scroll the strip by itself
+          if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(t.clientY - st.y) * 1.2 || Math.abs(el.scrollLeft - st.left) > 8) return;
+          jump(Math.max(0, Math.min(items.length - 1, st.i + (dx < 0 ? 1 : -1))));
+        }}
+        className="flex overflow-x-auto snap-x snap-mandatory rounded-xl no-scrollbar" style={{ scrollbarWidth: 'none' }}>
         {items.map((m, i) => (
           <div key={`${m.url}-${i}`} className="relative w-full shrink-0 snap-center bg-gray-800/60 flex items-center justify-center">
             {m.type === 'image' ? (
@@ -11999,7 +12041,7 @@ function VideoWatch({ post, users, currentUser, setPosts, related, onOpenProfile
 
   return (
     <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-6 sm:px-4 pb-6">
-      <div>
+      <div className="contents lg:block">{/* phones: the sticky player stays put while the videos below scroll */}
         <button onClick={onBack} className="flex items-center gap-1 text-gray-400 hover:text-white text-sm px-4 sm:px-0 py-3">
           <ChevronRight size={18} color="#fff" /> {t('رجوع')}
         </button>
@@ -12760,6 +12802,7 @@ function CallHost({ currentUser, users }: { currentUser: User; users: User[] }) 
               <>
                 <button onClick={() => { const r = roomRef.current; if (!r) return; void r.localParticipant.setMicrophoneEnabled(muted); setMuted(!muted); }} className={`${btn} ${muted ? 'bg-white' : 'bg-white/15'}`} aria-label="كتم">{muted ? <MicOff size={24} color="#111" /> : <Mic size={24} color="#fff" />}</button>
                 <button onClick={() => setSpeaker(v => !v)} className={`${btn} ${speaker ? 'bg-white' : 'bg-white/15'}`} aria-label={speaker ? 'سماعة الأذن' : 'سبيكر'}>{speaker ? <Volume2 size={24} color="#111" /> : <CallIcon size={24} color="#fff" />}</button>
+                {typeof navigator.mediaDevices?.getDisplayMedia === 'function' && call.video && <button onClick={() => { const r = roomRef.current; if (!r) return; const lp = r.localParticipant as unknown as { isScreenShareEnabled: boolean; setScreenShareEnabled(on: boolean): Promise<unknown> }; void lp.setScreenShareEnabled(!lp.isScreenShareEnabled).catch(() => window.alert('مشاركة الشاشة مش متاحة على الجهاز ده')); }} className={`${btn} bg-white/15 text-xs font-bold`} aria-label="مشاركة الشاشة">شاشة</button>}
                 {call.video && <button onClick={() => { const r = roomRef.current; if (!r) return; void r.localParticipant.setCameraEnabled(camOff); setCamOff(!camOff); }} className={`${btn} ${camOff ? 'bg-white' : 'bg-white/15'}`} aria-label="الكاميرا"><VideoOff size={24} color={camOff ? '#111' : '#fff'} /></button>}
                 {call.video && !camOff && callFxSupported && live && <button onClick={() => setFxOpen(v => !v)} className={`${btn} ${fxOpen || fx !== 'none' ? 'bg-white' : 'bg-white/15'}`} aria-label="فلاتر"><Sparkles size={24} color={fxOpen || fx !== 'none' ? '#111' : '#fff'} /></button>}
                 {call.video && !camOff && <button onClick={() => void flipCamera()} className={`${btn} bg-white/15`} aria-label="قلب الكاميرا"><SwitchCamera size={24} color="#fff" /></button>}
@@ -15439,7 +15482,8 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
       let coverUrl: string | null = null;
       // Photos are shrunk first and everything uploads 3 at a time, so publishing is much faster.
       const sources: File[] = [...(media ? [media.file] : []), ...extra];
-      const files: File[] = await Promise.all(sources.map(sf => (preUps.has(sf) ? Promise.resolve(sf) : shrinkPhoto(sf))));
+      const files: File[] = [];
+      for (const sf of sources) files.push(preUps.has(sf) ? sf : await shrinkPhoto(sf)); // videos upload as they are, no on-device re-encoding
       const pcts = files.map(() => 0);
       const results: string[] = new Array(files.length);
       let nextIdx = 0;
@@ -17132,7 +17176,7 @@ function MediaEditor({ file, onDone, onDelete, onCancel, onSend }: { file: File;
               <div key={it.id} onPointerDown={e => itemDown(e, it.id)} onPointerMove={itemMove} onPointerUp={itemUp} onPointerCancel={itemUp}
                 className={`absolute pointer-events-auto touch-none cursor-grab ${sel === it.id ? 'outline outline-2 outline-dashed outline-cyan-300 rounded-lg' : ''}`}
                 style={{ left: `${it.x}%`, top: `${it.y}%`, transform: 'translate(-50%,-50%)', width: `${it.s}%`, lineHeight: 1, textAlign: 'center' }}>
-                {it.k === 'e' ? <span style={{ fontSize: box.w * it.s / 100 * 0.85, lineHeight: 1, display: 'block' }}>{it.v}</span> : <img src={it.v} alt="" draggable={false} className="w-full h-auto select-none pointer-events-none" />}
+                {it.k === 'e' ? <span style={{ fontSize: box.w * it.s / 100 * 0.85, lineHeight: 1, display: 'block' }}>{it.v}</span> : <img loading="lazy" decoding="async" src={it.v} alt="" draggable={false} className="w-full h-auto select-none pointer-events-none" />}
               </div>
             ))}
           </div>
@@ -17162,7 +17206,7 @@ function MediaEditor({ file, onDone, onDelete, onCancel, onSend }: { file: File;
               {catList.map(i => (
                 <button key={i} onClick={() => setFlt(i)} className="shrink-0 w-16 text-center">
                   <div className={`relative w-16 h-16 rounded-lg overflow-hidden bg-white/10 ${flt === i ? 'ring-2 ring-cyan-400' : ''}`}>
-                    {thumb && <img src={thumb} alt="" className="w-full h-full object-cover" style={{ filter: STORY_FILTERS[i].f }} />}
+                    {thumb && <img loading="lazy" decoding="async" src={thumb} alt="" className="w-full h-full object-cover" style={{ filter: STORY_FILTERS[i].f }} />}
                     <FilterFx i={i} />
                   </div>
                   <div className="text-[10px] mt-1 truncate text-white/80">{STORY_FILTERS[i].n}</div>
@@ -17185,7 +17229,7 @@ function MediaEditor({ file, onDone, onDelete, onCancel, onSend }: { file: File;
       {stk.length > 0 && (
         <div className="flex items-center gap-2 px-3 pb-1.5 overflow-x-auto no-scrollbar">
           <span className="shrink-0 text-[11px] text-white/60">ملصقات</span>
-          {stk.map(s => <button key={s.id} onClick={() => addItem('i', s.url)} className="shrink-0 w-9 h-9 rounded-lg bg-white/10 p-0.5 active:scale-90"><img src={s.url} alt="" className="w-full h-full object-contain" /></button>)}
+          {stk.map(s => <button key={s.id} onClick={() => addItem('i', s.url)} className="shrink-0 w-9 h-9 rounded-lg bg-white/10 p-0.5 active:scale-90"><img loading="lazy" decoding="async" src={s.url} alt="" className="w-full h-full object-contain" /></button>)}
         </div>
       )}
       <div className="flex items-center gap-2 px-3 pt-1" style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}>
@@ -17893,14 +17937,14 @@ function VoiceRecorder({ onSend, onCancel }: {
 
   const startRecording = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 48000 } });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 48000 } });
       if (unmountedRef.current) {
         stream.getTracks().forEach(t => t.stop());
         return;
       }
       streamRef.current = stream;
       const voiceMime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported(m));
-      const mediaRecorder = new MediaRecorder(stream, { ...(voiceMime ? { mimeType: voiceMime } : {}), audioBitsPerSecond: 96000 });
+      const mediaRecorder = new MediaRecorder(stream, { ...(voiceMime ? { mimeType: voiceMime } : {}), audioBitsPerSecond: 128000 });
       mediaRecorderRef.current = mediaRecorder;
       chunksRef.current = [];
 
@@ -19787,6 +19831,7 @@ const chessParse = (s: CState, str: string): CMove | undefined => chessLegal(s, 
 
 // ---- game state derived from the chat ----
 type GameInfo = {
+  kind?: string; // 'c4' = Connect Four, empty = chess
   g: string; inviter: string; invitee: string; at: number; ts: number; tc: number; // tc = minutes per player (0 = no clock)
   accepted: boolean | null; moves: string[]; st: CState; status: ChessStatus; last?: [number, number];
   startTs: number; lastTs: number; spent: { w: number; b: number }; ready: boolean; joinedBy: string[];
@@ -19802,7 +19847,7 @@ function collectGames(msgs: { senderId: string; text?: string | null; timestamp:
     const d = parseGame(m.text);
     if (!d) continue;
     if (d.k === 'inv') {
-      if (!by.has(d.g)) by.set(d.g, { g: d.g, inviter: m.senderId, invitee: open ? '' : m.senderId === meId ? otherId : meId, at: d.at ?? m.timestamp, ts: m.timestamp, tc: Math.max(0, Math.min(60, d.tc ?? 0)), accepted: null, moves: [], st: chessStart(), status: 'play', startTs: 0, lastTs: 0, spent: { w: 0, b: 0 }, winner: null, ready: false, joinedBy: [] });
+      if (!by.has(d.g)) by.set(d.g, { g: d.g, kind: d.m, inviter: m.senderId, invitee: open ? '' : m.senderId === meId ? otherId : meId, at: d.at ?? m.timestamp, ts: m.timestamp, tc: Math.max(0, Math.min(60, d.tc ?? 0)), accepted: null, moves: [], st: chessStart(), status: 'play', startTs: 0, lastTs: 0, spent: { w: 0, b: 0 }, winner: null, ready: false, joinedBy: [] });
       continue;
     }
     const gi = by.get(d.g);
@@ -19812,7 +19857,7 @@ function collectGames(msgs: { senderId: string; text?: string | null; timestamp:
     else if (d.k === 'mv' && gi.accepted && typeof d.n === 'number' && d.m) {
       let mm = mv.get(d.g);
       if (!mm) { mm = new Map(); mv.set(d.g, mm); }
-      if ((m.senderId === gi.inviter || m.senderId === gi.invitee) && ((m.senderId === gi.inviter) === (d.n % 2 === 0)) && !mm.has(d.n)) { mm.set(d.n, { m: d.m, ts: m.timestamp }); gi.drawBy = undefined; }
+      if ((m.senderId === gi.inviter || m.senderId === gi.invitee) && (gi.kind === 'uno' || (m.senderId === gi.inviter) === (d.n % 2 === 0)) && !mm.has(d.n)) { mm.set(d.n, { m: gi.kind === 'uno' ? `${m.senderId === gi.inviter ? 0 : 1}|${d.m}` : d.m, ts: m.timestamp }); gi.drawBy = undefined; }
     } else if (d.k === 'res' && gi.accepted && !gi.resignedBy && (m.senderId === gi.inviter || m.senderId === gi.invitee)) gi.resignedBy = m.senderId;
     else if (d.k === 'dr' && gi.accepted) gi.drawBy = m.senderId;
     else if (d.k === 'dd' && gi.drawBy && gi.drawBy !== m.senderId) gi.drawBy = undefined;
@@ -19830,6 +19875,7 @@ function collectGames(msgs: { senderId: string; text?: string | null; timestamp:
     gi.ready = bothAt > 0 || (mm?.has(0) ?? false); // games that already have moves (older ones) count as started
     gi.startTs = Math.max(gi.at, acc.get(gi.g) ?? 0, bothAt);
     gi.lastTs = gi.startTs;
+    if (gi.kind) { for (let n = 0; mm?.has(n); n++) { const e = mm.get(n)!; gi.moves.push(e.m); gi.lastTs = e.ts; } continue; }
     let s = chessStart();
     for (let n = 0; mm?.has(n); n++) {
       const e = mm.get(n) as { m: string; ts: number };
@@ -19880,6 +19926,7 @@ function chessLost(b: CBoard, color: 'w' | 'b'): string[] {
 }
 
 function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen, open = false }: { game: GameInfo; games: GameInfo[]; meId: string; other: User; onAccept: () => void; onDecline: () => void; onOpen: () => void; open?: boolean }) {
+  if (game.kind) return <C4Card game={game} meId={meId} onAccept={onAccept} onDecline={onDecline} onOpen={onOpen} />;
   const [now, setNow] = useState(Date.now());
   const waiting = game.accepted === true && game.at > now && game.winner === null;
   useEffect(() => {
@@ -19914,7 +19961,248 @@ function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen,
   );
 }
 
-function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose: () => void; onInvite: (at: number, tc: number) => void }) {
+// ============ Connect Four ============
+// Moves are column numbers; the inviter plays first (even moves).
+function c4State(moves: string[]) {
+  const cols: number[][] = Array.from({ length: 7 }, () => []);
+  let winner = -1, line: string[] = [], count = 0;
+  for (const mv of moves) {
+    const c = Number(mv), col = cols[c];
+    if (winner >= 0 || !col || col.length >= 6) break;
+    const p = count % 2, r = col.length; col.push(p); count++;
+    for (const [dc, dr] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+      const run = [`${c},${r}`];
+      for (const d of [1, -1]) for (let k = 1; cols[c + dc * k * d]?.[r + dr * k * d] === p; k++) run.push(`${c + dc * k * d},${r + dr * k * d}`);
+      if (run.length >= 4) { winner = p; line = run; }
+    }
+  }
+  return { cols, winner, line, count };
+}
+function C4Card({ game, meId, onAccept, onDecline, onOpen }: { game: GameInfo; meId: string; onAccept: () => void; onDecline: () => void; onOpen: () => void }) {
+  const waiting = game.accepted === null;
+  return (
+    <div className="w-60 rounded-2xl p-3 bg-gradient-to-br from-violet-600/30 to-cyan-500/20 border border-violet-400/40 text-white text-center">
+      <p className="font-extrabold mb-2">{({ bg: '🎲 طاولة', basra: '🃏 بصرة', uno: '🟥 أونو' } as Record<string, string>)[game.kind ?? ''] ?? '🔴 Connect Four 🔵'}</p>
+      {waiting && game.inviter !== meId ? (
+        <div className="flex gap-2"><button onClick={onAccept} className="flex-1 py-2 rounded-xl bg-violet-600 font-bold">قبول</button><button onClick={onDecline} className="flex-1 py-2 rounded-xl bg-white/10">رفض</button></div>
+      ) : game.accepted ? <button onClick={onOpen} className="w-full py-2 rounded-xl bg-violet-600 font-bold">افتح اللعبة</button>
+        : <p className="text-sm text-gray-300">{waiting ? 'مستني الرد...' : 'اترفض التحدي'}</p>}
+    </div>
+  );
+}
+function Connect4({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
+  const { cols, winner, line, count } = c4State(game.moves);
+  const me = meId === game.inviter ? 0 : 1;
+  const over = winner >= 0 || count === 42;
+  const myTurn = !over && count % 2 === me;
+  const color = ['bg-violet-500', 'bg-cyan-400'];
+  const [sent, setSent] = useState(-1);
+  return createPortal(
+    <div className="fixed inset-0 z-[160] bg-gray-950 text-white flex flex-col items-center justify-center gap-5 p-4" dir="ltr">
+      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
+      <p className="text-lg font-extrabold" dir="rtl">{over ? (winner < 0 ? 'تعادل' : winner === me ? 'كسبت! 🎉' : `${name} كسب`) : myTurn ? 'دورك' : `دور ${name}`}</p>
+      <div className="grid grid-cols-7 gap-1.5 p-2.5 rounded-2xl bg-gray-800 w-full max-w-md">
+        {cols.map((col, c) => (
+          <button key={c} disabled={!myTurn || col.length >= 6 || sent === count} onClick={() => { setSent(count); onMove(String(c)); }} className="flex flex-col-reverse gap-1.5">
+            {[0, 1, 2, 3, 4, 5].map(r => <span key={r} className={`aspect-square w-full rounded-full ${col[r] === undefined ? 'bg-gray-950' : color[col[r]]} ${line.includes(`${c},${r}`) ? 'ring-4 ring-white' : ''}`} />)}
+          </button>
+        ))}
+      </div>
+      <p className="flex items-center gap-2 text-sm text-gray-400" dir="rtl"><span className={`w-4 h-4 rounded-full ${color[me]}`} /> لونك</p>
+    </div>, document.body);
+}
+
+// ============ Backgammon ============
+// Positions are relative to each player: 0..23 on the board, -1 = bar, 24 = borne off.
+type BgPos = number[][];
+const bgStart = (): BgPos => [0, 1].map(() => [0, 0, 11, 11, 11, 11, 11, 16, 16, 16, 18, 18, 18, 18, 18]);
+// Both phones derive the same dice from the game id and turn number.
+function bgDice(g: string, n: number): number[] {
+  let h = 2166136261;
+  for (const ch of `${g}:${n}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13; h >>>= 0;
+  const a = h % 6 + 1, b = (h >>> 8) % 6 + 1;
+  return a === b ? [a, a, a, a] : [a, b];
+}
+function bgTarget(pos: BgPos, p: number, from: number, d: number): number | null {
+  const mine = pos[p], opp = pos[1 - p];
+  if (!mine.includes(from) || from === 24 || (mine.includes(-1) && from !== -1)) return null;
+  const to = from + d;
+  if (to <= 23) return opp.filter(x => x === 23 - to).length < 2 ? to : null;
+  if (mine.some(x => x < 18)) return null;
+  return to === 24 || from === Math.min(...mine) ? 24 : null;
+}
+function bgApply(pos: BgPos, p: number, from: number, to: number): BgPos {
+  const next = [pos[0].slice(), pos[1].slice()];
+  next[p][next[p].indexOf(from)] = to;
+  if (to < 24) { const i = next[1 - p].indexOf(23 - to); if (i >= 0) next[1 - p][i] = -1; }
+  return next;
+}
+// Moves that keep the number of usable dice as high as the rules require.
+function bgLegal(pos: BgPos, p: number, dice: number[]): { from: number; to: number; d: number; depth: number }[] {
+  const all: { from: number; to: number; d: number; depth: number }[] = [];
+  for (const d of new Set(dice)) for (const from of new Set(pos[p])) {
+    const to = bgTarget(pos, p, from, d);
+    if (to === null) continue;
+    const rest = dice.slice(); rest.splice(rest.indexOf(d), 1);
+    all.push({ from, to, d, depth: 1 + (bgLegal(bgApply(pos, p, from, to), p, rest)[0]?.depth ?? 0) });
+  }
+  const best = Math.max(0, ...all.map(m => m.depth));
+  let out = all.filter(m => m.depth === best);
+  if (best === 1 && dice.length === 2) { const big = Math.max(...out.map(m => m.d)); out = out.filter(m => m.d === big); }
+  return out;
+}
+function Backgammon({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
+  const me = meId === game.inviter ? 0 : 1, n = game.moves.length, turn = n % 2;
+  let base = bgStart();
+  game.moves.forEach((mv, i) => { if (mv !== '-') for (const step of mv.split(',')) { const [f, t] = step.split('>').map(Number); base = bgApply(base, i % 2, f, t); } });
+  const [draft, setDraft] = useState<{ n: number; steps: { from: number; to: number; d: number }[] }>({ n, steps: [] });
+  const [sel, setSel] = useState<number | null>(null);
+  const [sent, setSent] = useState(-1);
+  const steps = draft.n === n ? draft.steps : [];
+  let pos = base; const dice = bgDice(game.g, n);
+  for (const st of steps) { pos = bgApply(pos, turn, st.from, st.to); dice.splice(dice.indexOf(st.d), 1); }
+  const winner = [0, 1].find(p => pos[p].every(x => x === 24));
+  const myTurn = winner === undefined && turn === me && sent !== n;
+  const legal = myTurn ? bgLegal(pos, me, dice) : [];
+  const targets = legal.filter(m => m.from === sel);
+  const tap = (x: number) => {
+    const hit = targets.find(m => m.to === x);
+    if (hit) { setDraft({ n, steps: [...steps, hit] }); setSel(null); }
+    else setSel(legal.some(m => m.from === x) ? x : null);
+  };
+  const count = (p: number, x: number) => pos[p].filter(v => v === x).length;
+  const chip = ['bg-violet-500', 'bg-cyan-400'];
+  const point = (x: number, top: boolean) => {
+    const a = count(me, x), b = count(1 - me, 23 - x), c = a || b;
+    return (
+      <button key={x} onClick={() => tap(x)} className={`flex items-center gap-px h-36 rounded-md ${top ? 'flex-col' : 'flex-col-reverse'} ${targets.some(m => m.to === x) ? 'bg-emerald-500/50' : sel === x ? 'bg-white/30' : x % 2 ? 'bg-white/10' : 'bg-white/5'}`}>
+        {Array.from({ length: Math.min(c, 5) }, (_, i) => <span key={i} className={`w-[80%] aspect-square rounded-full ${chip[a ? me : 1 - me]}`} />)}
+        {c > 5 && <span className="text-[10px] font-bold">{c}</span>}
+      </button>
+    );
+  };
+  const done = myTurn && legal.length === 0;
+  return createPortal(
+    <div className="fixed inset-0 z-[160] bg-gray-950 text-white flex flex-col items-center justify-center gap-3 p-2" dir="ltr">
+      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
+      <p className="text-lg font-extrabold" dir="rtl">{winner !== undefined ? (winner === me ? 'كسبت! 🎉' : `${name} كسب`) : turn === me ? 'دورك' : `دور ${name}`}</p>
+      <div className="w-full max-w-lg rounded-2xl bg-gray-800 p-1.5 space-y-3">
+        <div className="grid grid-cols-12 gap-0.5">{Array.from({ length: 12 }, (_, i) => point(12 + i, true))}</div>
+        <div className="grid grid-cols-12 gap-0.5">{Array.from({ length: 12 }, (_, i) => point(11 - i, false))}</div>
+      </div>
+      <p className="text-3xl" dir="ltr">{dice.map(d => '⚀⚁⚂⚃⚄⚅'[d - 1]).join(' ')}</p>
+      <div className="flex flex-wrap justify-center gap-2 text-sm font-bold" dir="rtl">
+        <button onClick={() => tap(-1)} className={`px-4 py-2 rounded-full ${sel === -1 ? 'bg-white/30' : 'bg-white/10'}`}>البار ({count(me, -1)})</button>
+        <button onClick={() => tap(24)} className={`px-4 py-2 rounded-full ${targets.some(m => m.to === 24) ? 'bg-emerald-500' : 'bg-white/10'}`}>خروج ({count(me, 24)})</button>
+        {steps.length > 0 && sent !== n && <button onClick={() => { setDraft({ n, steps: [] }); setSel(null); }} className="px-4 py-2 rounded-full bg-white/10">تراجع</button>}
+        {(done || (winner === me && turn === me && sent !== n && steps.length > 0)) && <button onClick={() => { setSent(n); onMove(steps.map(x => `${x.from}>${x.to}`).join(',') || '-'); }} className="px-5 py-2 rounded-full bg-violet-600">{steps.length ? 'تأكيد' : 'مفيش نقلة، عدّي'}</button>}
+      </div>
+      <p className="flex items-center gap-2 text-sm text-gray-400" dir="rtl"><span className={`w-4 h-4 rounded-full ${chip[me]}`} /> لونك</p>
+    </div>, document.body);
+}
+
+// ============ Card games: Basra and Uno ============
+// Both phones shuffle the same deck from the game id and replay the moves.
+function seededDeck(seed: string, cards: string[]): string[] {
+  let h = 2166136261;
+  for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const d = cards.slice();
+  for (let i = d.length - 1; i > 0; i--) {
+    h = Math.imul(h ^ (h >>> 15), 2246822519) + 0x6d2b79f5 | 0;
+    const j = (h >>> 0) % (i + 1); [d[i], d[j]] = [d[j], d[i]];
+  }
+  return d;
+}
+function unoState(g: string, moves: string[]) {
+  const cards = [...'rygb'].flatMap(c => ['0', ...[...'123456789SRD'].flatMap(v => [v, v])].map(v => c + v)).concat(Array(4).fill('wW'), Array(4).fill('wF'));
+  let pile = seededDeck(g, cards), turn = 0, winner = -1;
+  const hands = [pile.splice(0, 7), pile.splice(0, 7)];
+  const first = pile.findIndex(c => /^[rygb][0-9]/.test(c));
+  const used = pile.splice(first, 1);
+  let color = used[0][0];
+  const draw = (p: number, n: number) => { for (let i = 0; i < n; i++) { if (!pile.length) pile = used.splice(0, used.length - 1); const c = pile.shift(); if (c) hands[p].push(c); } };
+  for (const mv of moves) {
+    const [p, idx, pick] = mv.split('|');
+    if (winner >= 0 || Number(p) !== turn) continue;
+    if (idx === 'd') { draw(turn, 1); turn = 1 - turn; continue; }
+    const c = hands[turn][Number(idx)];
+    if (!c || !(c[0] === 'w' || c[0] === color || c[1] === used[used.length - 1][1])) continue;
+    hands[turn].splice(Number(idx), 1); used.push(c); color = c[0] === 'w' ? pick : c[0];
+    if (!hands[turn].length) { winner = turn; break; }
+    if (c[1] === 'D') draw(1 - turn, 2);
+    if (c[1] === 'F') draw(1 - turn, 4);
+    if (!'SRDF'.includes(c[1])) turn = 1 - turn;
+  }
+  return { hands, turn, winner, table: [used[used.length - 1]], color, info: '' };
+}
+const BASRA_RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+function basraState(g: string, moves: string[]) {
+  const pile = seededDeck(g, [...'♠♥♦♣'].flatMap(u => BASRA_RANKS.map(v => v + u)));
+  let table = pile.splice(0, 4), turn = 0, last = 0;
+  const hands = [pile.splice(0, 4), pile.splice(0, 4)], won: string[][] = [[], []], basra = [0, 0];
+  const val = (c: string) => BASRA_RANKS.indexOf(c.slice(0, -1)) + 1;
+  for (const mv of moves) {
+    const c = hands[turn][Number(mv)];
+    if (!c) continue;
+    hands[turn].splice(Number(mv), 1);
+    const v = val(c), sweep = v === 11 || c === '7♦';
+    let take = sweep ? table.slice() : table.filter(x => val(x) === v);
+    if (!sweep && v <= 10) {
+      let rest = table.filter(x => !take.includes(x) && val(x) <= 10);
+      for (;;) {
+        let best: string[] = [];
+        for (let m = 1; m < 1 << rest.length; m++) { const set = rest.filter((_, i) => m & 1 << i); if (set.length > best.length && set.reduce((a, x) => a + val(x), 0) === v) best = set; }
+        if (!best.length) break;
+        take = take.concat(best); rest = rest.filter(x => !best.includes(x));
+      }
+    }
+    if (take.length) {
+      if (!sweep && take.length === table.length) basra[turn]++;
+      won[turn].push(c, ...take); table = table.filter(x => !take.includes(x)); last = turn;
+    } else table.push(c);
+    turn = 1 - turn;
+    if (!hands[0].length && !hands[1].length && pile.length) { hands[0] = pile.splice(0, 4); hands[1] = pile.splice(0, 4); }
+  }
+  const over = !pile.length && !hands[0].length && !hands[1].length;
+  if (over) won[last].push(...table.splice(0));
+  const score = [0, 1].map(p => basra[p] * 10 + (won[p].length > 26 ? 30 : 0) + won[p].reduce((a, c) => a + (c[0] === 'J' || c[0] === 'A' ? 1 : c === '2♣' ? 2 : c === '10♦' ? 3 : 0), 0));
+  const winner = !over ? -1 : score[0] === score[1] ? 2 : score[0] > score[1] ? 0 : 1;
+  return { hands, turn, winner, table, color: '', info: `النقط: ${score[0]} - ${score[1]}` };
+}
+const UNO_BG: Record<string, string> = { r: 'bg-red-600', y: 'bg-yellow-500', g: 'bg-green-600', b: 'bg-blue-600', w: 'bg-gray-700' };
+const UNO_LABEL: Record<string, string> = { S: '⊘', R: '⇄', D: '+2', W: '★', F: '+4' };
+function CardGame({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
+  const uno = game.kind === 'uno';
+  const st = uno ? unoState(game.g, game.moves) : basraState(game.g, game.moves);
+  const me = meId === game.inviter ? 0 : 1;
+  const [sent, setSent] = useState(-1);
+  const [wild, setWild] = useState<number | null>(null);
+  const myTurn = st.winner < 0 && st.turn === me && sent !== game.moves.length;
+  const play = (m: string) => { setSent(game.moves.length); setWild(null); onMove(m); };
+  const face = (c: string, onClick?: () => void, key?: number) => (
+    <button key={key} disabled={!onClick} onClick={onClick} className={`w-14 h-20 shrink-0 rounded-lg text-xl font-extrabold border border-white/30 ${uno ? `${UNO_BG[c[0]]} text-white` : `bg-white ${/[♥♦]/.test(c) ? 'text-red-600' : 'text-gray-900'}`}`}>
+      {uno ? UNO_LABEL[c[1]] ?? c[1] : c}
+    </button>
+  );
+  return createPortal(
+    <div className="fixed inset-0 z-[160] bg-gray-950 text-white flex flex-col items-center justify-between gap-3 p-3" dir="rtl">
+      <button onClick={onClose} className="self-end px-4 py-2 rounded-full bg-white/10">إغلاق</button>
+      <p className="text-sm text-gray-400">{name}: {st.hands[1 - me].length} ورق {st.info && `· ${st.info}`}</p>
+      <div className="flex flex-wrap justify-center items-center gap-2" dir="ltr">
+        {st.table.map((c, i) => face(c, undefined, i))}
+        {uno && <span className={`w-6 h-6 rounded-full ${UNO_BG[st.color]}`} />}
+      </div>
+      <p className="text-lg font-extrabold">{st.winner >= 0 ? (st.winner === 2 ? 'تعادل' : st.winner === me ? 'كسبت! 🎉' : `${name} كسب`) : myTurn ? 'دورك' : `دور ${name}`}</p>
+      {wild !== null && <div className="flex gap-3">{[...'rygb'].map(c => <button key={c} onClick={() => play(`${wild}|${c}`)} className={`w-12 h-12 rounded-full ${UNO_BG[c]}`} aria-label={c} />)}</div>}
+      {uno && myTurn && <button onClick={() => play('d')} className="px-5 py-2 rounded-full bg-violet-600 font-bold">اسحب ورقة</button>}
+      <div className="flex gap-2 max-w-full overflow-x-auto pb-3" dir="ltr">
+        {st.hands[me].map((c, i) => face(c, myTurn && (!uno || c[0] === 'w' || c[0] === st.color || c[1] === st.table[0][1]) ? () => (uno && c[0] === 'w' ? setWild(i) : play(String(i))) : undefined, i))}
+      </div>
+    </div>, document.body);
+}
+
+function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose: () => void; onInvite: (at: number, tc: number, m?: string) => void }) {
   const [step, setStep] = useState<'list' | 'time'>('list');
   const [pick, setPick] = useState<'now' | '15' | '60' | 'custom'>('now');
   const [custom, setCustom] = useState('');
@@ -19928,6 +20216,9 @@ function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose
         <div className="flex items-center gap-2">
           <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-fuchsia-500 to-purple-600 flex items-center justify-center shadow-lg shadow-fuchsia-900/40"><Gamepad2 size={18} color="#fff" /></span>
           <h3 className="text-white font-extrabold">{step === 'list' ? 'متجر الألعاب' : 'إعدادات المباراة'}</h3>
+          <button onClick={() => onInvite(Date.now(), 0, 'c4')} className="rounded-full px-3 py-1.5 text-sm font-bold text-white bg-gradient-to-r from-violet-600 to-cyan-500 active:scale-95">🔴 Connect Four</button>
+          <button onClick={() => onInvite(Date.now(), 0, 'bg')} className="rounded-full px-3 py-1.5 text-sm font-bold text-white bg-gradient-to-r from-violet-600 to-cyan-500 active:scale-95">🎲 طاولة</button>
+          {([['basra', '🃏 كوتشينة: بصرة'], ['uno', '🟥 أونو']] as const).map(([k, l]) => <button key={k} onClick={() => onInvite(Date.now(), 0, k)} className="rounded-full px-3 py-1.5 text-sm font-bold text-white bg-gradient-to-r from-violet-600 to-cyan-500 active:scale-95">{l}</button>)}
         </div>
         <button onClick={onClose} className="p-1.5 text-gray-400 hover:text-white" aria-label="إغلاق"><X size={18} /></button>
       </div>
@@ -20027,6 +20318,9 @@ function chessSound(kind: 'move' | 'capture' | 'check') {
 }
 
 function ChessGame({ game, games, meId, me, other, onMove, onResign, onDraw, onTimeout, onJoin, onNew, onClose, chat, onChat }: { chat: Message[]; onChat: (t: string) => void; game: GameInfo; games: GameInfo[]; meId: string; me: User; other: User; onMove: (mv: string) => void; onResign: () => void; onDraw: (k: 'dr' | 'da' | 'dd') => void; onTimeout: () => void; onJoin: () => void; onNew: () => void; onClose: () => void }) {
+  if (game.kind === 'bg') return <Backgammon game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
+  if (game.kind === 'uno' || game.kind === 'basra') return <CardGame game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
+  if (game.kind === 'c4') return <Connect4 game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
   const myColor: 'w' | 'b' = game.inviter === meId ? 'w' : 'b';
   const oppColor: 'w' | 'b' = myColor === 'w' ? 'b' : 'w';
   const [sel, setSel] = useState<number | null>(null);
@@ -21274,7 +21568,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
             )}
           </div>
           <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
-          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
           {emojiOpen && <EmojiPicker key={stickerStart ? 's' : 'e'} docked gridH={emojiGridH()} onPick={insertEmoji} onClose={() => setEmojiOpen(false)} startOnStickers={stickerStart} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
         </div>
@@ -21291,7 +21585,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
         />
       )}
     </div>
-    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc }); setShowGames(false); }} />}</AnimatePresence>
+    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
     </div>
   );
 }
