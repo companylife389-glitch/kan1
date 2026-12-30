@@ -1047,9 +1047,18 @@ function showKixSwitch(): () => void {
   requestAnimationFrame(() => { el.style.opacity = '1'; });
   return () => el.remove();
 }
+let kanSwitching = false;
+// Each account keeps its own theme on this device.
+const keepTheme = (uid: string) => { try { localStorage.setItem(`kan-theme_${uid}`, localStorage.getItem('kan-theme') || 'kan'); } catch { /* ignore */ } };
+const restoreTheme = (uid: string) => { try { const v = localStorage.getItem(`kan-theme_${uid}`); if (v) localStorage.setItem('kan-theme', v); } catch { /* ignore */ } };
+async function okToLeave(): Promise<boolean> {
+  const busy = pubList.some(j => j.status === 'run') || downList.some(j => j.status === 'run');
+  return !busy || await kanConfirm('فيه ملفات لسه بتترفع أو بتنزل، ولو بدّلت الحساب هتقف. تكمل؟');
+}
 async function switchToAccount(id: string): Promise<boolean> {
   const acc = readAccounts().find(a => a.id === id);
-  if (!acc) return false;
+  if (!acc || !(await okToLeave())) return false;
+  kanSwitching = true;
   const hide = showKixSwitch();
   const t0 = Date.now();
   let cur: Awaited<ReturnType<typeof supabase.auth.getSession>>['data']['session'] = null;
@@ -1065,20 +1074,24 @@ async function switchToAccount(id: string): Promise<boolean> {
       const dead = /refresh token|session.*(missing|not found|expired)/i.test(error?.message ?? '');
       if (dead) forgetAccount(id); // the server no longer accepts this token; keeping it only repeats the error
       hide();
+      kanSwitching = false;
       window.alert(dead ? 'جلسة الحساب ده انتهت. ضيفه مرة واحدة من «إضافة حساب» وبعدها التبديل هيشتغل.' : 'تعذر التبديل، تأكد من الإنترنت وحاول تاني.');
       return false;
     }
     rememberSession(data.session); // refresh tokens rotate: store the new ones BEFORE the reload
+    if (cur) keepTheme(cur.user.id);
+    restoreTheme(id);
     await new Promise(r => setTimeout(r, Math.max(0, 1700 - (Date.now() - t0))));
     window.location.reload(); // clean start for the new account (no stale feed/chats)
     return true;
-  } catch { hide(); return false; }
+  } catch { kanSwitching = false; hide(); return false; }
 }
 // Leaves the current account signed-in on the list (tokens kept, NOT revoked) and opens the sign-in / sign-up screen.
 async function addAnotherAccount() {
+  if (!(await okToLeave())) return;
   await detachPush();
   const cur = (await supabase.auth.getSession()).data.session;
-  if (cur) rememberSession(cur);
+  if (cur) { rememberSession(cur); keepTheme(cur.user.id); }
   // signOut() revokes the refresh token on the server, so only drop the local session
   await (supabase.auth as unknown as { _removeSession(): Promise<void> })._removeSession();
   window.location.reload();
@@ -1698,6 +1711,22 @@ function putBlob(url: string, blob: Blob, headers: Record<string, string>, onByt
   });
 }
 
+// One shared limit for all big-file parts, however many files are publishing at once.
+let b2Busy = 0;
+const b2Waiting: (() => void)[] = [];
+async function b2Slot(): Promise<() => void> {
+  if (b2Busy >= B2_PARALLEL) await new Promise<void>(r => b2Waiting.push(r)); // the releaser hands its slot over
+  else b2Busy++;
+  let done = false;
+  return () => { if (done) return; done = true; const next = b2Waiting.shift(); if (next) next(); else b2Busy--; };
+}
+async function b2Retry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) { if (i >= 4 || signal?.aborted) throw e; await new Promise(r => setTimeout(r, 1000 * 2 ** i)); }
+  }
+}
+
 async function uploadToB2(
   bucket: string, path: string, file: Blob, contentType: string, cacheControl: string,
   onProgress?: (pct: number) => void, signal?: AbortSignal,
@@ -1710,7 +1739,7 @@ async function uploadToB2(
       const r = await b2Call<{ url: string }>({ action: 'put', bucket, path });
       await putBlob(r.url, file, { 'Content-Type': contentType, 'Cache-Control': cc }, report, signal);
     } else {
-      const init = await b2Call<{ uploadId: string }>({ action: 'mp_init', bucket, path, contentType, cacheControl: cc });
+      const init = await b2Retry(() => b2Call<{ uploadId: string }>({ action: 'mp_init', bucket, path, contentType, cacheControl: cc }), signal);
       uploadId = init.uploadId;
       const partSize = B2_PART_MB * 1024 * 1024;
       const count = Math.ceil(file.size / partSize);
@@ -1729,7 +1758,9 @@ async function uploadToB2(
           const chunk = file.slice(i * partSize, Math.min(file.size, (i + 1) * partSize));
           let lastErr: unknown = null;
           for (let attempt = 0; attempt < 8 && !signal?.aborted; attempt++) {
+            const release = await b2Slot();
             try {
+              if (signal?.aborted) break;
               const partUrl = (attempt < 2 ? allUrls?.[i] : undefined) ?? (await b2Call<{ urls: string[] }>({ action: 'mp_parts', bucket, path, uploadId, parts: [n] })).urls[0];
               loaded[i] = 0;
               const etag = await putBlob(partUrl, chunk, {}, b => { loaded[i] = b; report(loaded.reduce((x, y) => x + y, 0)); }, signal);
@@ -1739,9 +1770,10 @@ async function uploadToB2(
               break;
             } catch (e) {
               lastErr = e;
+              release();
               if (!navigator.onLine) await new Promise<void>(r => { window.addEventListener('online', () => r(), { once: true }); signal?.addEventListener('abort', () => r(), { once: true }); });
               await new Promise(r => setTimeout(r, Math.min(15000, 1000 * 2 ** attempt)));
-            }
+            } finally { release(); }
           }
           if (lastErr) throw lastErr;
         }
@@ -1749,7 +1781,7 @@ async function uploadToB2(
       };
       await Promise.all(Array.from({ length: Math.min(B2_PARALLEL, count) }, () => worker()));
       etags.sort((a, b) => a.n - b.n); // parts finish out of order; the server needs them in ascending order
-      await b2Call({ action: 'mp_complete', bucket, path, uploadId, parts: etags });
+      await b2Retry(() => b2Call({ action: 'mp_complete', bucket, path, uploadId, parts: etags }), signal);
     }
     onProgress?.(100);
     return { error: null };
@@ -1765,7 +1797,8 @@ async function uploadWithProgress(
   onProgress?: (pct: number) => void, signal?: AbortSignal,
 ): Promise<{ error: Error | null }> {
   let last = await uploadWithProgressOnce(bucket, path, file, contentType, cacheControl, onProgress, signal);
-  for (let i = 1; i < 3 && last.error && !signal?.aborted && !/aborted|too large/i.test(last.error.message); i++) {
+  const multipart = isB2(path) && file.size > 10 * 1024 * 1024; // already retries part by part
+  for (let i = 1; !multipart && i < 3 && last.error && !signal?.aborted && !/aborted|too large/i.test(last.error.message); i++) {
     await new Promise(r => setTimeout(r, 700 * i));
     last = await uploadWithProgressOnce(bucket, path, file, contentType, cacheControl, onProgress, signal);
     if (last.error && /already exists|Duplicate|\b409\b/i.test(last.error.message)) { onProgress?.(100); return { error: null }; }
@@ -7926,18 +7959,19 @@ async function shrinkPhoto(file: File): Promise<File> {
 }
 
 // ============ Proactive upload: the file starts travelling the moment it is picked, so "publish" only has to finish what is already sent ============
-type PreUp = { ctl: AbortController; run: Promise<{ path: string; file: File; error: Error | null }> };
+type PreUp = { ctl: AbortController; pct: number; onPct?: (p: number) => void; run: Promise<{ path: string; file: File; error: Error | null }> };
 const preUps = new WeakMap<Blob, PreUp>();
 function startPreUpload(src: File, userId: string) {
   if (preUps.has(src) || !/^(image|video)\//.test(src.type)) return; // photos get compressed first; videos go up untouched (best quality)
   const ctl = new AbortController();
-  const run = (async () => {
+  const entry = { ctl, pct: 0 } as PreUp;
+  entry.run = (async () => {
     const f = await shrinkPhoto(src);
     const path = kanPath(`${userId}/${crypto.randomUUID()}.${MEDIA_EXT[f.type] ?? safeExt(f.name)}`, f.size);
-    const { error } = await uploadWithProgress(POST_MEDIA_BUCKET, path, f, f.type || 'application/octet-stream', '31536000', undefined, ctl.signal);
+    const { error } = await uploadWithProgress(POST_MEDIA_BUCKET, path, f, f.type || 'application/octet-stream', '31536000', p => { entry.pct = p; entry.onPct?.(p); }, ctl.signal);
     return { path, file: f, error };
   })().catch(e => ({ path: '', file: src, error: e instanceof Error ? e : new Error(String(e)) }));
-  preUps.set(src, { ctl, run });
+  preUps.set(src, entry);
 }
 // Grabs a frame of a video file to use as its cover (null when the browser cannot decode the file).
 function captureVideoFrame(file: File): Promise<Blob | null> {
@@ -8365,6 +8399,19 @@ async function shareMsg(text?: string | null, url?: string | null) {
     await navigator.clipboard?.writeText(url || text || '');
   } catch { /* cancelled */ }
 }
+// A link the browser saves as a file (instead of opening it), even from another domain.
+async function attachmentUrl(url: string, filename: string): Promise<string> {
+  const big = /(?:kanb2:\/\/|\/)(post-media|chat-media)\/(b2\/[^?#]+)/.exec(url);
+  if (big) {
+    try {
+      const path = decodeURIComponent(big[2]);
+      const { urls } = await b2Call<{ urls: Record<string, string> }>({ action: 'get', bucket: big[1], paths: [path], seconds: 6 * 3600, download: filename });
+      return urls[path] ?? url;
+    } catch (e) { console.error(e); return url; }
+  }
+  if (url.includes('/storage/v1/object/')) return `${url}${url.includes('?') ? '&' : '?'}download=${encodeURIComponent(filename)}`;
+  return url;
+}
 async function downloadFile(url: string, filename: string) {
   const mobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   const id = crypto.randomUUID();
@@ -8376,7 +8423,7 @@ async function downloadFile(url: string, filename: string) {
   // Hands the link to the browser's own download manager (no memory limit, works when fetch is blocked by CORS).
   const viaBrowser = () => { const a = document.createElement('a'); a.href = url; a.download = filename; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); };
   try {
-    if (url.startsWith('kanb2://')) url = (await signMediaUrls([url])).get(url) ?? url;
+    url = await attachmentUrl(url, filename);
     const res = await fetch(url, { signal: ctl.signal });
     if (!res.ok) throw new Error(`download failed: ${res.status}`);
     const total = Number(res.headers.get('content-length') || 0);
@@ -8697,13 +8744,18 @@ function AppInner() {
 
   useEffect(() => {
     if (!isConfigured) { setAuthReady(true); return; }
+    let shownId: string | null = null;
     supabase.auth.getSession().then(({ data }) => {
+      shownId = data.session?.user.id ?? null;
       if (data.session) rememberSession(data.session);
       setCurrentUserId(data.session?.user.id ?? null);
       setAuthReady(true);
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session) rememberSession(session);
+      const nextId = session?.user.id ?? null;
+      if (!kanSwitching && shownId && nextId && nextId !== shownId) { window.location.reload(); return; }
+      shownId = nextId;
       if (_event === 'SIGNED_OUT') { setActiveTab('feed'); setScreens([]); }
       setCurrentUserId(session?.user.id ?? null);
     });
@@ -9817,10 +9869,10 @@ function AppInner() {
 
 // ============ Auth Screen ============
 // ============ Onboarding (right after sign-up): KIX letters drawing -> language -> hobbies ============
-type ObState = { step: 'gender' | 'intro' | 'lang' | 'hobbies' | 'vibe'; uid?: string };
+type ObState = { step: 'gender' | 'intro' | 'lang' | 'theme' | 'hobbies' | 'vibe'; uid?: string };
 const readGender = (uid: string): 'male' | 'female' | '' => { try { const g = localStorage.getItem(`kan_gender_${uid}`); return g === 'male' || g === 'female' ? g : ''; } catch { return ''; } };
 const OB_KEY = 'kan_onboard';
-const readOb = (): ObState | null => { try { const r = JSON.parse(localStorage.getItem(OB_KEY) ?? 'null') as ObState | null; return r && (r.step === 'gender' || r.step === 'intro' || r.step === 'lang' || r.step === 'hobbies' || r.step === 'vibe') ? r : null; } catch { return null; } };
+const readOb = (): ObState | null => { try { const r = JSON.parse(localStorage.getItem(OB_KEY) ?? 'null') as ObState | null; return r && (r.step === 'gender' || r.step === 'intro' || r.step === 'lang' || r.step === 'theme' || r.step === 'hobbies' || r.step === 'vibe') ? r : null; } catch { return null; } };
 const writeOb = (s: ObState | null) => { try { if (s) localStorage.setItem(OB_KEY, JSON.stringify(s)); else localStorage.removeItem(OB_KEY); } catch { /* ignore */ } };
 // What the person wants to feel here (asked once at sign-up). Used by the feed ranking to bring the right content and keep distressing posts away.
 const VIBES: { id: string; emoji: string; ar: string; en: string; kw: string[] }[] = [
@@ -9901,6 +9953,7 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
   const [vibes, setVibes] = useState<string[]>([]);
   const [shield, setShield] = useState(true);
   const [gender, setGender] = useState<'male' | 'female' | ''>(() => readGender(uid));
+  const [themePick, setThemePick] = useState<ThemeKey>(getTheme());
   const pickGender = (g: 'male' | 'female') => { setGender(g); try { localStorage.setItem(`kan_gender_${uid}`, g); } catch { /* ignore */ } window.setTimeout(() => setStep('intro'), 380); };
   useEffect(() => { writeOb({ step, uid }); }, [step, uid]);
   useEffect(() => {
@@ -9909,9 +9962,9 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
     return () => window.clearTimeout(h);
   }, [step]);
   const goLang = () => {
-    writeOb({ step: 'hobbies', uid });
-    if (pick !== LANG) setLangStored(pick); // reloads the page; onboarding resumes at the hobbies step
-    else setStep('hobbies');
+    writeOb({ step: 'theme', uid });
+    if (pick !== LANG) setLangStored(pick); // reloads the page; onboarding resumes at the theme step
+    else setStep('theme');
   };
   const total = sel.length + custom.length;
   const toVibe = (skip: boolean) => {
@@ -9938,10 +9991,12 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
           <motion.div key="gender" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96 }} className="relative flex-1 flex flex-col items-center justify-center px-6">
             <h2 className="text-2xl font-extrabold text-center">{LANG === 'ar' ? 'أنت ذكر ولا أنثى؟' : 'Are you male or female?'}</h2>
             <div className="mt-8 grid grid-cols-2 gap-4 w-full max-w-sm">
-              {([['male', '👨', LANG === 'ar' ? 'ذكر' : 'Male'], ['female', '👩', LANG === 'ar' ? 'أنثى' : 'Female']] as const).map(([g, em, label]) => (
+              {([['male', LANG === 'ar' ? 'ذكر' : 'Male'], ['female', LANG === 'ar' ? 'أنثى' : 'Female']] as const).map(([g, label]) => (
                 <motion.button key={g} whileTap={{ scale: 0.94 }} onClick={() => pickGender(g)}
                   className={`flex flex-col items-center gap-2 py-8 rounded-3xl border-2 text-lg font-bold transition-colors ${gender === g ? 'bg-white/25 border-white/70 text-white' : 'bg-white/10 border-white/20 text-white'}`}>
-                  <span className="text-5xl">{em}</span>{label}
+                  <svg aria-hidden viewBox="0 0 24 24" width="56" height="56" fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    {g === 'male' ? <><circle cx="10" cy="14" r="6" /><path d="M14.3 9.7 20 4M14.5 4H20v5.5" /></> : <><circle cx="12" cy="9" r="6" /><path d="M12 15v7M8.5 18.5h7" /></>}
+                  </svg>{label}
                 </motion.button>
               ))}
             </div>
@@ -9977,9 +10032,27 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
             <motion.button whileTap={{ scale: 0.97 }} onClick={goLang} className="mt-3 w-full py-3 kix-grad rounded-full text-white font-bold shadow-lg shadow-violet-500/25">{t('التالي')}</motion.button>
           </motion.div>
         )}
+        {step === 'theme' && (
+          <motion.div key="theme" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="relative flex-1 flex flex-col min-h-0 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            <ObDots n={2} />
+            <h2 className="text-2xl font-extrabold text-center mt-4">{LANG === 'ar' ? 'اختار الثيم بتاعك' : 'Pick your theme'}</h2>
+            <div className="mt-4 flex-1 min-h-0 overflow-y-auto no-scrollbar">
+              <div className="grid grid-cols-3 gap-2.5 pb-2">
+                {THEME_LIST.map(th => (
+                  <button key={th.key} onClick={() => { setTheme(th.key); setThemePick(th.key); }} aria-pressed={themePick === th.key}
+                    className={`rounded-2xl p-2 border-2 ${themePick === th.key ? 'border-white' : 'border-white/15'}`} style={{ background: th.bg }}>
+                    <span className="block h-10 rounded-lg border" style={{ background: th.card, borderColor: th.line }}><span className="block w-1/2 h-2 m-2 rounded-full" style={{ background: th.accent }} /></span>
+                    <span className="block mt-1.5 text-xs font-semibold" style={{ color: th.key === 'light' ? '#111' : '#fff' }}>{t(th.label)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <motion.button whileTap={{ scale: 0.97 }} onClick={() => { keepTheme(uid); setStep('hobbies'); }} className="mt-3 w-full py-3 kix-grad rounded-full text-white font-bold">{t('التالي')}</motion.button>
+          </motion.div>
+        )}
         {step === 'hobbies' && (
           <motion.div key="hobbies" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="relative flex-1 flex flex-col min-h-0 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))]">
-            <ObDots n={2} />
+            <ObDots n={3} />
             <h2 className="text-2xl font-extrabold text-center mt-4">{t('إيه اللي بتحبه؟')}</h2>
             <p className="text-center text-sm text-gray-400 mt-1.5 leading-6">{t('اختار 3 على الأقل وهنرتّب لك المنشورات على ذوقك. وكل ما تبحث عن حاجة بنفهم اهتماماتك أكتر.')}</p>
             <div className="mt-4 flex-1 min-h-0 overflow-y-auto no-scrollbar">
@@ -10015,7 +10088,7 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
         )}
         {step === 'vibe' && (
           <motion.div key="vibe" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="relative flex-1 flex flex-col min-h-0 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))]">
-            <ObDots n={3} />
+            <ObDots n={4} />
             <h2 className="text-2xl font-extrabold text-center mt-4">{LANG === 'ar' ? 'عايز تحس بإيه هنا؟' : 'How do you want to feel here?'}</h2>
             <p className="text-center text-sm text-gray-400 mt-1.5 leading-6">{LANG === 'ar' ? 'هنختار لك محتوى يناسب مزاجك وشخصيتك، ونبعد عنك أي حاجة تضايقك.' : 'We will pick content that fits your mood and keep away what bothers you.'}</p>
             <div className="mt-4 flex-1 min-h-0 overflow-y-auto no-scrollbar">
@@ -10051,7 +10124,7 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
 function ObDots({ n }: { n: number }) {
   return (
     <div dir="ltr" className="flex justify-center gap-2">
-      {[1, 2, 3].map(i => <motion.span key={i} animate={{ width: i === n ? 28 : 8, opacity: i <= n ? 1 : 0.3 }} className="h-2 rounded-full bg-gradient-to-r from-violet-500 to-cyan-400" />)}
+      {[1, 2, 3, 4].map(i => <motion.span key={i} animate={{ width: i === n ? 28 : 8, opacity: i <= n ? 1 : 0.3 }} className="h-2 rounded-full bg-gradient-to-r from-violet-500 to-cyan-400" />)}
     </div>
   );
 }
@@ -15376,9 +15449,13 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
           const f = files[i];
           const pre = preUps.get(sources[i]);
           if (pre) { // already travelling (or arrived) since the moment it was picked
+            const show = (p: number) => { pcts[i] = p; trackJob(jobId, Math.round(pcts.reduce((x, y) => x + y, 0) / files.length)); };
+            pre.onPct = show; show(pre.pct);
+            ctl.signal.addEventListener('abort', () => pre.ctl.abort(), { once: true });
             const r = await Promise.race([pre.run, new Promise<null>(res => ctl.signal.addEventListener('abort', () => res(null), { once: true }))]);
             if (r && !r.error && r.path) { pcts[i] = 100; trackJob(jobId, Math.round(pcts.reduce((x, y) => x + y, 0) / files.length)); uploaded.push(r.path); results[i] = kanPublicUrl(POST_MEDIA_BUCKET, r.path); continue; }
             if (ctl.signal.aborted) throw new Error('upload aborted');
+            preUps.delete(sources[i]);
           }
           const p = kanPath(`${currentUser.id}/${crypto.randomUUID()}.${MEDIA_EXT[f.type] ?? safeExt(f.name)}`, f.size);
           const { error: upErr } = await uploadWithProgress(POST_MEDIA_BUCKET, p, f, f.type || 'application/octet-stream', '31536000', pct => {
@@ -15390,7 +15467,7 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
           results[i] = kanPublicUrl(POST_MEDIA_BUCKET, p);
         }
       };
-      await Promise.all(Array.from({ length: 8 }, () => worker()));
+      await Promise.all(Array.from({ length: 3 }, () => worker()));
       const offset = media ? 1 : 0;
       if (media) mediaUrl = results[0];
       const extraMedia: { type: 'image' | 'video' | 'file'; url: string; name: string; size: number }[] =
