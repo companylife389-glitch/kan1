@@ -1052,13 +1052,22 @@ async function switchToAccount(id: string): Promise<boolean> {
   if (!acc) return false;
   const hide = showKixSwitch();
   const t0 = Date.now();
+  let cur: Awaited<ReturnType<typeof supabase.auth.getSession>>['data']['session'] = null;
   try {
+    cur = (await supabase.auth.getSession()).data.session;
     // keep the tokens of the account we are leaving fresh, so we can come back to it
-    const cur = (await supabase.auth.getSession()).data.session;
     if (cur && cur.user.id !== id) rememberSession(cur);
     await detachPush(); // this browser stops getting the old account's notifications; the new one re-attaches itself
     const { data, error } = await supabase.auth.setSession({ access_token: acc.at, refresh_token: acc.rt });
-    if (error || !data.session || data.session.user.id !== id) { hide(); window.alert('تعذر فتح الحساب. لو المشكلة اتكررت سجل دخوله تاني من «إضافة حساب».'); return false; }
+    if (error || !data.session || data.session.user.id !== id) {
+      // a failed switch can drop the current session: put it back
+      if (cur) await supabase.auth.setSession({ access_token: cur.access_token, refresh_token: cur.refresh_token });
+      const dead = /refresh token|session.*(missing|not found|expired)/i.test(error?.message ?? '');
+      if (dead) forgetAccount(id); // the server no longer accepts this token; keeping it only repeats the error
+      hide();
+      window.alert(dead ? 'جلسة الحساب ده انتهت. ضيفه مرة واحدة من «إضافة حساب» وبعدها التبديل هيشتغل.' : 'تعذر التبديل، تأكد من الإنترنت وحاول تاني.');
+      return false;
+    }
     rememberSession(data.session); // refresh tokens rotate: store the new ones BEFORE the reload
     await new Promise(r => setTimeout(r, Math.max(0, 1700 - (Date.now() - t0))));
     window.location.reload(); // clean start for the new account (no stale feed/chats)
@@ -1570,8 +1579,8 @@ function PlayerSheet({ speed, onSpeed, onClose, tracks, subLang, setSubLang, aud
 // Files above B2_MIN_MB go straight from the browser to Backblaze B2 (signed by the b2-sign edge function),
 // in parallel 32 MB parts for big files. Their storage path starts with "b2/". Smaller files stay on Supabase Storage.
 const B2_MIN_MB = 4;
-const B2_PART_MB = 12;
-const B2_PARALLEL = 6; // 16 parallel parts choked phone uplinks (stalls, timeouts, the whole connection crawling)
+const B2_PART_MB = 8;
+const B2_PARALLEL = 3; // 16 parallel parts choked phone uplinks (stalls, timeouts, the whole connection crawling)
 
 // Background publishing: uploads keep running while you move around; the progress shows inside the publish box.
 type PubExtra = { type: 'image' | 'video' | 'file'; url: string; name: string; size: number; start?: number; end?: number; vv?: number; mv?: number; ly?: StoryLy };
@@ -1675,13 +1684,16 @@ function putBlob(url: string, blob: Blob, headers: Record<string, string>, onByt
     const xhr = new XMLHttpRequest();
     if (signal) { if (signal.aborted) { reject(new Error('upload aborted')); return; } signal.addEventListener('abort', () => xhr.abort(), { once: true }); }
     xhr.open('PUT', url);
-    xhr.timeout = 180000; // a stalled connection fails (and is retried) instead of hanging forever
-    xhr.ontimeout = () => reject(new Error('network error'));
+    // Fail only when nothing moves for 90s (a slow connection is not a stalled one).
+    let idle = 0, stalled = false;
+    const beat = () => { window.clearTimeout(idle); idle = window.setTimeout(() => { stalled = true; xhr.abort(); }, 90000); };
+    xhr.onloadend = () => window.clearTimeout(idle);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
-    xhr.upload.onprogress = e => { if (e.lengthComputable) onBytes(e.loaded); };
+    xhr.upload.onprogress = e => { beat(); if (e.lengthComputable) onBytes(e.loaded); };
     xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.getResponseHeader('ETag') ?? '') : reject(new Error(`b2 upload ${xhr.status}: ${xhr.responseText.slice(0, 120)}`)));
     xhr.onerror = () => reject(new Error('network error'));
-    xhr.onabort = () => reject(new Error('upload aborted'));
+    xhr.onabort = () => reject(new Error(stalled ? 'network error' : 'upload aborted'));
+    beat();
     xhr.send(blob);
   });
 }
@@ -1716,16 +1728,20 @@ async function uploadToB2(
           const n = i + 1;
           const chunk = file.slice(i * partSize, Math.min(file.size, (i + 1) * partSize));
           let lastErr: unknown = null;
-          for (let attempt = 0; attempt < 4 && !signal?.aborted; attempt++) {
+          for (let attempt = 0; attempt < 8 && !signal?.aborted; attempt++) {
             try {
-              const partUrl = allUrls?.[i] ?? (await b2Call<{ urls: string[] }>({ action: 'mp_parts', bucket, path, uploadId, parts: [n] })).urls[0];
+              const partUrl = (attempt < 2 ? allUrls?.[i] : undefined) ?? (await b2Call<{ urls: string[] }>({ action: 'mp_parts', bucket, path, uploadId, parts: [n] })).urls[0];
               loaded[i] = 0;
               const etag = await putBlob(partUrl, chunk, {}, b => { loaded[i] = b; report(loaded.reduce((x, y) => x + y, 0)); }, signal);
               loaded[i] = chunk.size;
               etags.push({ n, etag });
               lastErr = null;
               break;
-            } catch (e) { lastErr = e; await new Promise(r => setTimeout(r, 800 * (attempt + 1))); }
+            } catch (e) {
+              lastErr = e;
+              if (!navigator.onLine) await new Promise<void>(r => { window.addEventListener('online', () => r(), { once: true }); signal?.addEventListener('abort', () => r(), { once: true }); });
+              await new Promise(r => setTimeout(r, Math.min(15000, 1000 * 2 ** attempt)));
+            }
           }
           if (lastErr) throw lastErr;
         }
@@ -7854,7 +7870,7 @@ function EmojiPicker({ onPick, onClose, docked = false, gridH, onSticker, startO
             <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-8 min-[420px]:grid-cols-9 sm:grid-cols-12 ${gridH ? '' : 'h-60'}` : 'grid-cols-7 max-h-52'}`}>
               {tab === 'recent' && items.length === 0 && <p className="col-span-full text-center text-gray-500 text-xs pt-6 leading-6">الإيموجي اللي بتستخدمها هتظهر هنا</p>}
               {items.map(e => (
-                <button key={e} onClick={() => pick(e)} className="h-12 text-[38px] leading-[48px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
+                <button key={e} onClick={() => pick(e)} className="h-12 text-[44px] leading-[48px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
               ))}
             </div>
           )}
@@ -7977,6 +7993,10 @@ function startKbTracker() {
   kbTrackerOn = true;
   const root = document.documentElement;
   let raf = 0, lastH = -1, lastT = -1, lastKb = false, savedY = 0;
+  const sheet = document.head.appendChild(document.createElement('style'));
+  sheet.textContent = '[style*="--kix-vh"]{}';
+  const box = (sheet.sheet!.cssRules[0] as CSSStyleRule).style;
+  let settle = 0;
   const apply = () => {
     raf = 0;
     const v = window.visualViewport;
@@ -7986,8 +8006,10 @@ function startKbTracker() {
     if (kb) kbLastH = Math.round(window.innerHeight - h - t);
     if (kb && !lastKb) savedY = window.scrollY;
     lastH = h; lastT = t;
-    root.style.setProperty('--kix-vh', h + 'px');
-    root.style.setProperty('--kix-vt', t + 'px');
+    box.setProperty('--kix-vh', h + 'px');
+    box.setProperty('--kix-vt', t + 'px');
+    window.clearTimeout(settle);
+    settle = window.setTimeout(() => { root.style.setProperty('--kix-vh', h + 'px'); root.style.setProperty('--kix-vt', t + 'px'); }, 250);
     if (kb !== lastKb) { lastKb = kb; if (kb) root.setAttribute('data-kb', '1'); else root.removeAttribute('data-kb'); }
     // A field inside a fixed screen must never drag the page behind it (the old "jumps to a post in the background").
     if (kb && Math.abs(window.scrollY - savedY) > 2 && (document.activeElement as HTMLElement | null)?.closest?.('.fixed')) window.scrollTo(0, savedY);
@@ -9522,7 +9544,7 @@ function AppInner() {
         text={loadError || 'تعذّر العثور على ملفك الشخصي'}
         actions={[
           { label: 'إعادة المحاولة', onClick: () => { void refreshUsers(); } },
-          { label: 'تسجيل الخروج', onClick: () => { void supabase.auth.signOut(); } },
+          { label: 'تسجيل الخروج', onClick: () => { void (async () => { await detachPush(); const me = (await supabase.auth.getSession()).data.session?.user.id; if (me) forgetAccount(me); await supabase.auth.signOut({ scope: 'local' }); })(); } },
         ]}
       />
     );
@@ -10048,10 +10070,11 @@ function AuthScreen({ onRefresh, showLogin, setShowLogin }: {
   const [busy, setBusy] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const { uploadFile, setError: setUploadError } = useImageUpload(2);
+  const { uploadFile, setError: setUploadError } = useImageUpload(25);
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // picking the same photo again opens the cropper again
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setError('يرجى اختيار صورة فقط');
@@ -15415,7 +15438,7 @@ function CreatePost({ currentUser, setPosts, users = [] }: {
       const { error: insErr } = await supabase.from('posts').insert({
         id,
         user_id: currentUser.id,
-        text: (text.trim() + (loc ? `${text.trim() ? '\n' : ''}${geoTag(loc)}` : '')).slice(0, 5000),
+        text: (text.trim() + (loc ? `${text.trim() ? '\n' : ''}${geoTag(loc)}` : '')).slice(0, 2000),
         media_url: mediaUrl,
         media_type: media ? media.type : null,
         media_name: media ? media.file.name.slice(0, 200) : null,
@@ -15964,7 +15987,7 @@ function ProfileTab({ currentUser, users, posts, setPosts, onOpenProfile, onLoad
         <div className="px-5 pb-5 -mt-12 relative">
           <div className="flex items-end justify-between gap-3">
             <div className="rounded-full p-1 bg-gray-900 shrink-0"><ProfileStoryAvatar user={currentUser} currentUser={currentUser} users={users} /></div>
-            <button onClick={() => { sessionStorage.setItem('kix-sec', 'profile'); window.dispatchEvent(new Event('kan-open-settings')); }} className="kix-grad text-white rounded-full px-4 py-2 text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-violet-900/40 active:scale-95 transition-transform"><Pencil size={15} />تعديل الملف</button>
+            <button onClick={() => { sessionStorage.setItem('kix-sec', 'profile'); sessionStorage.setItem('kix-jump', 'profile'); window.dispatchEvent(new Event('kan-open-settings')); }} className="kix-grad text-white rounded-full px-4 py-2 text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-violet-900/40 active:scale-95 transition-transform"><Pencil size={15} />تعديل الملف</button>
           </div>
           <h2 className="mt-3 text-xl font-extrabold text-white leading-tight">{currentUser.displayName}</h2>
           <p className="text-gray-400 text-sm" dir="ltr" style={{ textAlign: 'start' }}>@{currentUser.username}</p>
@@ -17248,8 +17271,14 @@ function ReelsSoundSetting() {
 // ============ Settings hub: every area is a section with its own features; new features plug into a section ============
 const SET_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = { '🎨': Palette, '👤': Users, '🔒': LockIcon, '🎬': Film, '🔔': Bell, '🌿': Eye, '✨': Wand2, '⚡': Gauge, '📱': Settings };
 function SettingsSection({ id, emoji, title, sub, open, onToggle, children }: { id: string; emoji: string; title: string; sub: string; open: boolean; onToggle: (id: string) => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!open || sessionStorage.getItem('kix-jump') !== id) return;
+    const tm = window.setTimeout(() => { sessionStorage.removeItem('kix-jump'); ref.current?.scrollIntoView({ block: 'start' }); }, 220);
+    return () => window.clearTimeout(tm);
+  }, [open, id]);
   return (
-    <section className="rounded-2xl bg-gray-900/80 border border-white/[0.07] overflow-hidden">
+    <section ref={ref} style={{ scrollMarginTop: 72 }} className="rounded-2xl bg-gray-900/80 border border-white/[0.07] overflow-hidden">
       <button type="button" onClick={() => onToggle(id)} aria-expanded={open} className="w-full flex items-center gap-3 px-4 py-3.5 text-start active:bg-white/5">
         <span className="kix-grad w-10 h-10 rounded-xl flex items-center justify-center shrink-0">{(() => { const Ic = SET_ICONS[emoji]; return Ic ? <Ic size={21} color="#ffffff" strokeWidth={2.2} /> : <span className="text-[20px]">{emoji}</span>; })()}</span>
         <span className="min-w-0 flex-1"><span className="block text-[15px] font-bold text-white">{title}</span><span className="block text-xs text-gray-400 truncate">{sub}</span></span>
@@ -17381,10 +17410,11 @@ function SettingsTab({ currentUser, setUsers }: {
       setUsers(prev => prev.map(u => (u.id === currentUser.id ? { ...u, cover: url ?? undefined } : u)));
     } catch (err) { console.error(err); setSaveError(err instanceof Error && err.message === 'not-an-image' ? 'الملف ده مش صورة' : `تعذّر تغيير صورة البايو (${err instanceof Error ? err.message : 'خطأ'})، جرّب تاني`); } finally { setBioPicBusy(false); }
   };
-  const { uploadFile } = useImageUpload(2);
+  const { uploadFile } = useImageUpload(25);
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // picking the same photo again opens the cropper again
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setSaveError('يرجى اختيار صورة فقط');
@@ -17524,7 +17554,7 @@ function SettingsTab({ currentUser, setUsers }: {
         <InstallCard />
         <AccountsCard currentUser={currentUser} />
       </SettingsSection>
-      <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => { void (async () => { await detachPush(); forgetAccount(currentUser.id); await supabase.auth.signOut(); })(); }} className="w-full py-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 font-medium flex items-center justify-center gap-2">
+      <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => { void (async () => { await detachPush(); forgetAccount(currentUser.id); await supabase.auth.signOut({ scope: 'local' }); })(); }} className="w-full py-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 font-medium flex items-center justify-center gap-2">
         <LogOut size={18} /> {t('تسجيل الخروج')}
       </motion.button>
     </div>
@@ -20177,16 +20207,26 @@ function cropSquare(src: string): Promise<string | null> {
     el.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px';
     el.innerHTML = '<canvas width="640" height="640" style="width:min(90vw,60vh);border-radius:50%;touch-action:none"></canvas><input type="range" min="1" max="4" step="0.01" value="1" style="width:70vw"><div style="display:flex;gap:32px;color:#fff;font-weight:700"><button>إلغاء</button><button>تم</button></div>';
     const cv = el.querySelector('canvas')!, zoom = el.querySelector('input')!, [no, yes] = Array.from(el.querySelectorAll('button'));
-    let x = 0, y = 0, last: PointerEvent | null = null;
+    let x = 0, y = 0;
     const draw = () => {
       const k = S / Math.min(img.width, img.height) * Number(zoom.value), w = img.width * k, h = img.height * k;
       const mx = (w - S) / 2, my = (h - S) / 2;
       x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
       const g = cv.getContext('2d')!; g.clearRect(0, 0, S, S); g.drawImage(img, x - mx, y - my, w, h);
     };
-    cv.onpointerdown = e => { last = e; cv.setPointerCapture(e.pointerId); };
-    cv.onpointerup = cv.onpointercancel = () => { last = null; };
-    cv.onpointermove = e => { if (!last) return; const k = S / cv.clientWidth; x += (e.clientX - last.clientX) * k; y += (e.clientY - last.clientY) * k; last = e; draw(); };
+    // one finger moves the picture, two fingers zoom it
+    const pts = new Map<number, { x: number; y: number }>();
+    const gap = () => { const [p, q] = [...pts.values()]; return Math.hypot(p.x - q.x, p.y - q.y); };
+    cv.onpointerdown = e => { pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); cv.setPointerCapture(e.pointerId); };
+    cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); };
+    cv.onpointermove = e => {
+      const prev = pts.get(e.pointerId); if (!prev) return;
+      const before = pts.size === 2 ? gap() : 0;
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (before) zoom.value = String(Number(zoom.value) * gap() / before);
+      else if (pts.size === 1) { const k = S / cv.clientWidth; x += (e.clientX - prev.x) * k; y += (e.clientY - prev.y) * k; }
+      draw();
+    };
     zoom.oninput = draw;
     const close = (v: string | null) => { el.remove(); done(v); };
     no.onclick = () => close(null);
