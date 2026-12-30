@@ -1307,6 +1307,8 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     return () => window.clearInterval(id);
   }, [resumeKey]);
 
+  useEffect(() => { const v = videoRef.current; if (!v) return; for (const tt of Array.from(v.textTracks) as TextTrack[]) tt.mode = tt.label === subLang ? 'showing' : 'disabled'; }, [subLang, tracks]);
+
   if (failed) {
     return (
       <div className={`flex flex-col items-center justify-center gap-3 bg-gray-900 border border-gray-800 rounded-xl p-6 text-center ${className}`}>
@@ -1319,7 +1321,6 @@ function VideoPlayer({ src, poster, className = '', autoPlay = false, onEnded, v
     );
   }
 
-  useEffect(() => { const v = videoRef.current; if (!v) return; for (const tt of Array.from(v.textTracks) as TextTrack[]) tt.mode = tt.label === subLang ? 'showing' : 'disabled'; }, [subLang, tracks]);
   const toggle = () => {
     const v = videoRef.current;
     if (!v) return;
@@ -1857,16 +1858,18 @@ async function uploadWithProgressOnce(
 // Smooth percentages: the number and the bar climb 1% at a time (never jump), however the browser reports progress.
 function useSmoothMap(target: Record<string, number>): Record<string, number> {
   const [v, setV] = useState<Record<string, number>>(target);
+  const keys = Object.keys(target);
+  const moving = keys.length !== Object.keys(v).length || keys.some(k => v[k] !== target[k]);
   const tRef = useRef(target); tRef.current = target;
   useEffect(() => {
+    if (!moving) return;
     const id = window.setInterval(() => setV(cur => {
-      const t = tRef.current; let ch = false; const n: Record<string, number> = {};
-      for (const k of Object.keys(t)) { const c = cur[k] ?? 0; const g = t[k]; const nx = c < g ? c + 1 : g; n[k] = nx; if (nx !== c || !(k in cur)) ch = true; }
-      if (!ch && Object.keys(cur).length === Object.keys(t).length) return cur;
+      const n: Record<string, number> = {};
+      for (const k of Object.keys(tRef.current)) { const c = cur[k] ?? 0, g = tRef.current[k]; n[k] = c < g ? Math.min(g, c + 2) : g; }
       return n;
-    }), 18);
+    }), 36);
     return () => window.clearInterval(id);
-  }, []);
+  }, [moving]);
   return v;
 }
 
@@ -2555,7 +2558,7 @@ function pickSuggestions(kind: keyof typeof AI_SUGS, n: number): AISug[] {
 
 function aiErrorMessage(code: string): string {
   switch (code) {
-    case 'rate_limited': return 'استنى دقيقة وحاول تاني.';
+    case 'rate_limited': return 'خدمة الذكاء وصلت لحدها المجاني. جرّب بعد دقيقة، ولو فضلت المشكلة يبقى حد النهارده خلص.';
     case 'daily_limit': return 'وصلت للحد اليومي لـ «اسأل KIX». جرّب بكرة.';
     case 'unauthorized': return 'سجّل الدخول من جديد وحاول تاني.';
     case 'timeout': return 'الرد اتأخر أكتر من اللازم. جرّب تبعت تاني.';
@@ -2579,7 +2582,7 @@ async function videoFrames(src: string, n = 4): Promise<string[]> {
       if (!isFinite(d) || d <= 0) { finish(); return; }
       const vw = v.videoWidth || 640, vh = v.videoHeight || 360;
       const c = document.createElement('canvas');
-      c.width = Math.min(512, vw); c.height = Math.round(c.width * (vh / vw));
+      c.width = Math.min(384, vw); c.height = Math.round(c.width * (vh / vw));
       const ctx = c.getContext('2d');
       if (!ctx) { finish(); return; }
       for (let i = 0; i < n; i++) {
@@ -2771,7 +2774,7 @@ function KanAIModal({ messages, me, other, nameOf, chatKey, onClose, onUseReply,
   const [fromVideo, setFromVideo] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const addVideo = async (src: string) => {
-    const n = 4 - imgs.length;
+    const n = Math.min(3, 4 - imgs.length);
     if (n <= 0) return;
     setMediaBusy(true); setError('');
     const fr = await videoFrames(src, n);
@@ -3874,7 +3877,9 @@ async function loadGroups(): Promise<Group[]> {
   }));
 }
 
-const groupUnread = (g: Group, me: string) => g.messages.filter(m => !m.isSystem && m.senderId !== me && !m.readBy.includes(me)).length;
+// Game moves and poll votes are hidden messages: they are never on screen, so they must not count as unread.
+function kixHidden(t?: string | null): boolean { const g = parseGame(t); return (!!g && g.k !== 'inv') || !!parseVote(t); }
+const groupUnread = (g: Group, me: string) => g.messages.filter(m => !m.isSystem && m.senderId !== me && !m.readBy.includes(me) && !kixHidden(m.text)).length;
 
 function GroupAvatar({ name, src = '', size = 'lg', zoom = false }: { name: string; src?: string; size?: 'sm' | 'md' | 'lg' | 'xl'; zoom?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -4282,7 +4287,9 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
     scrollRef,
     visible,
     group.messages.filter(m => !m.isSystem && m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id)).map(m => m.id).join(','),
-    ids => {
+    seenIds => {
+      const top = Math.max(0, ...group.messages.filter(m => seenIds.includes(m.id)).map(m => m.timestamp));
+      const ids = [...new Set([...seenIds, ...group.messages.filter(m => !m.isSystem && m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id) && m.timestamp <= top).map(m => m.id)])];
       patchMsgs(list => list.map(m => (ids.includes(m.id) && !m.readBy.includes(currentUser.id) ? { ...m, readBy: [...m.readBy, currentUser.id] } : m)));
       void supabase.from('group_message_reads').upsert(ids.map(id => ({ message_id: id, user_id: currentUser.id })), { onConflict: 'message_id,user_id', ignoreDuplicates: true }).then(({ error: err }) => {
         if (err) console.error(err);
@@ -4693,7 +4700,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
             )}
             <AnimatePresence>
               {pollOpen && <PollComposer onClose={() => setPollOpen(false)} onSend={(q, o) => { setPollOpen(false); void send({ text: POLL_TAG + JSON.stringify({ q, o }) }); }} />}
-              {openGame && (openGame.inviter === currentUser.id || openGame.invitee === currentUser.id) && <ChessGame game={openGame} games={games} meId={currentUser.id} me={currentUser} other={gameOpp(openGame)} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={[]} onChat={t => void send({ text: t })} />}
+              {openGame && (openGame.inviter === currentUser.id || openGame.invitee === currentUser.id) && <ChessGame key={openGame.g} game={openGame} games={games} meId={currentUser.id} me={currentUser} other={gameOpp(openGame)} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={[]} onChat={t => void send({ text: t })} />}
             </AnimatePresence>
             {queue.length > 0 && <QueueChip files={queue} onRemove={i => setQueue(q => q.filter((_, j) => j !== i))} onClear={() => setQueue([])} />}
             {Object.keys(ups).length > 0 && <UploadBar ups={ups} />}
@@ -7969,18 +7976,18 @@ function CoinBurst({ size = 'lg' }: { size?: 'lg' | 'sm' }) {
 
 // Big photos are scaled down (max 1920px) before upload: same look on a phone, a fraction of the time to publish.
 async function shrinkPhoto(file: File): Promise<File> {
-  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 600 * 1024) return file;
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 250 * 1024) return file;
   try {
     if (await isAnimatedImage(file)) return file;
     const bmp = await createImageBitmap(file);
-    const k = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas');
     c.width = Math.round(bmp.width * k);
     c.height = Math.round(bmp.height * k);
     c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
     bmp.close();
     const type = file.type === 'image/png' || file.type === 'image/webp' ? 'image/webp' : 'image/jpeg'; // never JPEG for see-through pictures
-    const blob = await new Promise<Blob | null>(res => c.toBlob(res, type, 0.85));
+    const blob = await new Promise<Blob | null>(res => c.toBlob(res, type, 0.8));
     if (!blob || blob.size >= file.size || blob.type !== type) return file;
     return new File([blob], file.name.replace(/\.\w+$/, '') + (type === 'image/webp' ? '.webp' : '.jpg'), { type });
   } catch { return file; }
@@ -8389,7 +8396,7 @@ function ChatPoll({ id, text, all, meId, onVote }: { id: string; text: string; a
 
 function describeMessage(m: Message): string {
   const gm = parseGame(m.text);
-  if (gm) return gm.k === 'inv' ? '♟️ دعوة لعب شطرنج' : '♟️ شطرنج';
+  if (gm) return gm.k === 'inv' ? (gm.m ? '🎮 دعوة لعبة' : '♟️ دعوة لعب شطرنج') : '🎮 لعبة';
   const pl = parsePoll(m.text);
   if (pl) return '📊 ' + pl.q;
   if (parseVote(m.text)) return '🗳️ تصويت';
@@ -8634,14 +8641,15 @@ function installNoAutofill(): () => void {
 
 // A screen that crashes no longer blanks the whole app: it offers to continue or reload.
 class KixBoundary extends Component<{ children: React.ReactNode }, { err: boolean }> {
-  state = { err: false };
-  static getDerivedStateFromError() { return { err: true }; }
+  state = { err: false, msg: '' };
+  static getDerivedStateFromError(e: unknown) { return { err: true, msg: String((e as Error)?.message ?? e).slice(0, 200) }; }
   componentDidCatch(e: unknown) { console.error(e); }
   render() {
     if (!this.state.err) return this.props.children;
     return (
       <div dir="rtl" className="min-h-[100dvh] bg-gray-950 flex flex-col items-center justify-center gap-4 p-6 text-center text-gray-200">
         <p className="text-base font-semibold">حصلت مشكلة بسيطة في الشاشة دي</p>
+        <p dir="ltr" className="max-w-sm text-[11px] text-gray-500 break-words">{this.state.msg}</p>
         <div className="flex gap-3">
           <button onClick={() => this.setState({ err: false })} className="px-5 py-2.5 rounded-full kix-grad text-white text-sm font-bold">كمّل</button>
           <button onClick={() => window.location.reload()} className="px-5 py-2.5 rounded-full bg-white/10 text-white text-sm font-bold">إعادة تحميل</button>
@@ -8649,6 +8657,13 @@ class KixBoundary extends Component<{ children: React.ReactNode }, { err: boolea
       </div>
     );
   }
+}
+
+// Weak phones: turn off background blur, which makes scrolling and typing stutter.
+if (typeof document !== 'undefined' && ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4) {
+  const lite = document.createElement('style');
+  lite.textContent = '*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
+  document.head.appendChild(lite);
 }
 
 // ============ Main App ============
@@ -9582,7 +9597,7 @@ function AppInner() {
   const unreadCount = currentUser
     ? visibleConvs
         .filter(c => c.participants.includes(currentUser.id))
-        .reduce((sum, c) => sum + c.messages.filter(m => m.senderId !== currentUser.id && !m.read).length, 0)
+        .reduce((sum, c) => sum + c.messages.filter(m => m.senderId !== currentUser.id && !m.read && !kixHidden(m.text)).length, 0)
       + groups.reduce((sum, g) => sum + groupUnread(g, currentUser.id), 0)
     : 0;
 
@@ -13274,6 +13289,7 @@ function PublishQueue({ setPosts, userId }: { setPosts: React.Dispatch<React.Set
   const musicRef = useRef<HTMLInputElement>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const smj = useSmoothMap(Object.fromEntries(jobs.map(j => [j.id, Math.round(j.pct)])));
   if (jobs.length === 0) return null;
 
   const save = async (job: PubJob, extra: PubExtra[], music: PubExtra | null): Promise<boolean> => {
@@ -13313,7 +13329,6 @@ function PublishQueue({ setPosts, userId }: { setPosts: React.Dispatch<React.Set
     setBusy(null);
   };
 
-  const smj = useSmoothMap(Object.fromEntries(jobs.map(j => [j.id, Math.round(j.pct)])));
   return (
     <div className="mb-3 space-y-2">
       <input ref={musicRef} type="file" accept="audio/*" className="hidden" onChange={e => {
@@ -17780,7 +17795,7 @@ function MessagesTab({ currentUser, users, conversations, setConversations, grou
       const otherUser = oid ? usersById.get(oid) : undefined;
       if (!otherUser) continue;
       let unread = 0;
-      for (const m of conv.messages) if (m.senderId !== currentUser.id && !m.read) unread++;
+      for (const m of conv.messages) if (m.senderId !== currentUser.id && !m.read && !kixHidden(m.text)) unread++;
       out.push({ id: conv.id, otherUser, last: conv.messages[conv.messages.length - 1], unread });
     }
     return out;
@@ -19961,6 +19976,78 @@ function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen,
   );
 }
 
+// Celebration shown over any game when you win.
+function GameFx({ win }: { win: boolean }) {
+  useEffect(() => { if (win) { chessSound('check'); try { navigator.vibrate?.([60, 40, 120]); } catch { /* not supported */ } } }, [win]);
+  if (!win) return null;
+  return (
+    <div className="pointer-events-none fixed inset-0 z-[170] overflow-hidden" aria-hidden>
+      <style>{'@keyframes kxFall{from{transform:translateY(-10vh) rotate(0)}to{transform:translateY(110vh) rotate(540deg);opacity:.2}}'}</style>
+      {Array.from({ length: 24 }, (_, i) => <span key={i} className="absolute top-0 text-2xl" style={{ left: `${(i * 41) % 100}%`, animation: `kxFall ${1.8 + (i % 5) * 0.35}s ${(i % 7) * 0.12}s ease-in both` }}>{['🎉', '✨', '⭐', '🎊'][i % 4]}</span>)}
+    </div>
+  );
+}
+const GAME_POP = '@keyframes kxPop{from{transform:scale(.3);opacity:0}70%{transform:scale(1.15)}to{transform:scale(1);opacity:1}}@keyframes kxDrop{from{transform:translateY(-220px)}70%{transform:translateY(6px)}to{transform:translateY(0)}}';
+
+// ============ XO ============
+const XO_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+function XOGame({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
+  const board: number[] = Array(9).fill(-1);
+  let winner = -1, line: number[] = [], count = 0;
+  for (const mv of game.moves) {
+    const i = Number(mv);
+    if (winner >= 0 || board[i] !== -1) break;
+    board[i] = count % 2; count++;
+    const hit = XO_LINES.find(l => l.every(x => board[x] === board[i]));
+    if (hit) { winner = board[i]; line = hit; }
+  }
+  const me = meId === game.inviter ? 0 : 1;
+  const over = winner >= 0 || count === 9;
+  const myTurn = !over && count % 2 === me;
+  const [sent, setSent] = useState(-1);
+  return createPortal(
+    <div className="fixed inset-0 z-[160] bg-gradient-to-b from-indigo-950 to-gray-950 text-white flex flex-col items-center justify-center gap-6 p-4" dir="rtl">
+      <style>{GAME_POP}</style>
+      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
+      <p className="text-xl font-extrabold">{over ? (winner < 0 ? 'تعادل 🤝' : winner === me ? 'كسبت! 🎉' : `${name} كسب`) : myTurn ? 'دورك' : `دور ${name}`}</p>
+      <div className="grid grid-cols-3 gap-2.5 w-full max-w-xs" dir="ltr">
+        {board.map((v, i) => (
+          <button key={i} disabled={!myTurn || v !== -1 || sent === count} onClick={() => { setSent(count); chessSound('move'); onMove(String(i)); }} className={`aspect-square rounded-2xl text-5xl font-black ring-1 ring-white/15 active:scale-95 transition-transform ${line.includes(i) ? 'bg-emerald-500/40' : 'bg-white/10'} ${v === 0 ? 'text-fuchsia-400' : 'text-cyan-300'}`}>
+            {v === -1 ? '' : <span className="inline-block" style={{ animation: 'kxPop .25s ease both' }}>{v === 0 ? '✕' : '◯'}</span>}
+          </button>
+        ))}
+      </div>
+      <p className="text-sm text-gray-400">علامتك: {me === 0 ? '✕' : '◯'}</p>
+      <GameFx win={winner === me} />
+    </div>, document.body);
+}
+
+// ============ Dice luck: 5 rolls each, highest total wins ============
+function DiceGame({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
+  const me = meId === game.inviter ? 0 : 1;
+  const n = Math.min(10, game.moves.length);
+  const totals = [0, 0];
+  let last: number[] = [];
+  for (let i = 0; i < n; i++) { const d = bgDice(game.g, i).slice(0, 2); last = d; totals[i % 2] += d[0] + d[1]; }
+  const over = n === 10;
+  const myTurn = !over && n % 2 === me;
+  const [sent, setSent] = useState(-1);
+  return createPortal(
+    <div className="fixed inset-0 z-[160] bg-gradient-to-b from-emerald-950 to-gray-950 text-white flex flex-col items-center justify-center gap-6 p-4" dir="rtl">
+      <style>{GAME_POP}</style>
+      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
+      <p className="text-xl font-extrabold">{over ? (totals[0] === totals[1] ? 'تعادل 🤝' : totals[me] > totals[1 - me] ? 'حظك كسب! 🎉' : `${name} كسب`) : myTurn ? 'دورك، ارمي النرد' : `دور ${name}`}</p>
+      <div className="flex gap-8 text-center">
+        <div><p className="text-sm text-gray-400">أنت</p><b className="text-4xl tabular-nums">{totals[me]}</b></div>
+        <div><p className="text-sm text-gray-400">{name}</p><b className="text-4xl tabular-nums">{totals[1 - me]}</b></div>
+      </div>
+      <div key={n} className="flex gap-3 text-8xl leading-none" dir="ltr" style={{ animation: 'kxPop .35s ease both' }}>{last.length ? last.map((d, i) => <span key={i}>{'⚀⚁⚂⚃⚄⚅'[d - 1]}</span>) : '🎲🎲'}</div>
+      <p className="text-sm text-gray-400">الرمية {Math.min(10, n + 1)} من 10</p>
+      {myTurn && <button disabled={sent === n} onClick={() => { setSent(n); chessSound('move'); onMove('r'); }} className="px-8 py-3 rounded-full bg-emerald-500 font-extrabold active:scale-95 disabled:opacity-40">ارمي 🎲</button>}
+      <GameFx win={over && totals[me] > totals[1 - me]} />
+    </div>, document.body);
+}
+
 // ============ Connect Four ============
 // Moves are column numbers; the inviter plays first (even moves).
 function c4State(moves: string[]) {
@@ -19982,7 +20069,7 @@ function C4Card({ game, meId, onAccept, onDecline, onOpen }: { game: GameInfo; m
   const waiting = game.accepted === null;
   return (
     <div className="w-60 rounded-2xl p-3 bg-gradient-to-br from-violet-600/30 to-cyan-500/20 border border-violet-400/40 text-white text-center">
-      <p className="font-extrabold mb-2">{({ bg: '🎲 طاولة', basra: '🃏 بصرة', uno: '🟥 أونو' } as Record<string, string>)[game.kind ?? ''] ?? '🔴 Connect Four 🔵'}</p>
+      <p className="font-extrabold mb-2">{({ bg: '🎲 طاولة', basra: '🃏 بصرة', uno: '🟥 أونو', xo: '❌⭕ إكس أو', dice: '🍀 حظ النرد' } as Record<string, string>)[game.kind ?? ''] ?? '🔴 Connect Four 🔵'}</p>
       {waiting && game.inviter !== meId ? (
         <div className="flex gap-2"><button onClick={onAccept} className="flex-1 py-2 rounded-xl bg-violet-600 font-bold">قبول</button><button onClick={onDecline} className="flex-1 py-2 rounded-xl bg-white/10">رفض</button></div>
       ) : game.accepted ? <button onClick={onOpen} className="w-full py-2 rounded-xl bg-violet-600 font-bold">افتح اللعبة</button>
@@ -20004,11 +20091,13 @@ function Connect4({ game, meId, name, onMove, onClose }: { game: GameInfo; meId:
       <div className="grid grid-cols-7 gap-1.5 p-2.5 rounded-2xl bg-gray-800 w-full max-w-md">
         {cols.map((col, c) => (
           <button key={c} disabled={!myTurn || col.length >= 6 || sent === count} onClick={() => { setSent(count); onMove(String(c)); }} className="flex flex-col-reverse gap-1.5">
-            {[0, 1, 2, 3, 4, 5].map(r => <span key={r} className={`aspect-square w-full rounded-full ${col[r] === undefined ? 'bg-gray-950' : color[col[r]]} ${line.includes(`${c},${r}`) ? 'ring-4 ring-white' : ''}`} />)}
+            {[0, 1, 2, 3, 4, 5].map(r => <span key={r} className={`aspect-square w-full rounded-full ${col[r] === undefined ? 'bg-gray-950' : color[col[r]]} ${line.includes(`${c},${r}`) ? 'ring-4 ring-white animate-pulse' : ''}`} style={col[r] !== undefined ? { animation: 'kxDrop .35s ease-in both' } : undefined} />)}
           </button>
         ))}
       </div>
       <p className="flex items-center gap-2 text-sm text-gray-400" dir="rtl"><span className={`w-4 h-4 rounded-full ${color[me]}`} /> لونك</p>
+      <style>{GAME_POP}</style>
+      <GameFx win={winner === me} />
     </div>, document.body);
 }
 
@@ -20091,7 +20180,9 @@ function Backgammon({ game, meId, name, onMove, onClose }: { game: GameInfo; meI
         <div className="grid grid-cols-12 gap-0.5">{Array.from({ length: 12 }, (_, i) => point(12 + i, true))}</div>
         <div className="grid grid-cols-12 gap-0.5">{Array.from({ length: 12 }, (_, i) => point(11 - i, false))}</div>
       </div>
-      <p className="text-3xl" dir="ltr">{dice.map(d => '⚀⚁⚂⚃⚄⚅'[d - 1]).join(' ')}</p>
+      <style>{GAME_POP}</style>
+      <GameFx win={winner === me} />
+      <p key={n} className="text-5xl" style={{ animation: 'kxPop .35s ease both' }} dir="ltr">{dice.map(d => '⚀⚁⚂⚃⚄⚅'[d - 1]).join(' ')}</p>
       <div className="flex flex-wrap justify-center gap-2 text-sm font-bold" dir="rtl">
         <button onClick={() => tap(-1)} className={`px-4 py-2 rounded-full ${sel === -1 ? 'bg-white/30' : 'bg-white/10'}`}>البار ({count(me, -1)})</button>
         <button onClick={() => tap(24)} className={`px-4 py-2 rounded-full ${targets.some(m => m.to === 24) ? 'bg-emerald-500' : 'bg-white/10'}`}>خروج ({count(me, 24)})</button>
@@ -20181,13 +20272,15 @@ function CardGame({ game, meId, name, onMove, onClose }: { game: GameInfo; meId:
   const myTurn = st.winner < 0 && st.turn === me && sent !== game.moves.length;
   const play = (m: string) => { setSent(game.moves.length); setWild(null); onMove(m); };
   const face = (c: string, onClick?: () => void, key?: number) => (
-    <button key={key} disabled={!onClick} onClick={onClick} className={`w-14 h-20 shrink-0 rounded-lg text-xl font-extrabold border border-white/30 ${uno ? `${UNO_BG[c[0]]} text-white` : `bg-white ${/[♥♦]/.test(c) ? 'text-red-600' : 'text-gray-900'}`}`}>
+    <button key={key} disabled={!onClick} onClick={onClick} style={{ animation: 'kxPop .25s ease both' }} className={`shadow-lg shadow-black/40 active:-translate-y-2 transition-transform w-14 h-20 shrink-0 rounded-lg text-xl font-extrabold border border-white/30 ${uno ? `${UNO_BG[c[0]]} text-white` : `bg-white ${/[♥♦]/.test(c) ? 'text-red-600' : 'text-gray-900'}`}`}>
       {uno ? UNO_LABEL[c[1]] ?? c[1] : c}
     </button>
   );
   return createPortal(
     <div className="fixed inset-0 z-[160] bg-gray-950 text-white flex flex-col items-center justify-between gap-3 p-3" dir="rtl">
       <button onClick={onClose} className="self-end px-4 py-2 rounded-full bg-white/10">إغلاق</button>
+      <style>{GAME_POP}</style>
+      <GameFx win={st.winner === me} />
       <p className="text-sm text-gray-400">{name}: {st.hands[1 - me].length} ورق {st.info && `· ${st.info}`}</p>
       <div className="flex flex-wrap justify-center items-center gap-2" dir="ltr">
         {st.table.map((c, i) => face(c, undefined, i))}
@@ -20209,16 +20302,20 @@ function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose
   const [tc, setTc] = useState(10);
   const at = pick === 'now' ? Date.now() : pick === 'custom' ? (custom ? new Date(custom).getTime() : 0) : Date.now() + Number(pick) * 60000;
   const chip = (on: boolean) => `px-3.5 py-2 rounded-full text-sm font-semibold ${on ? 'bg-white text-black' : 'bg-white/10 text-white'}`;
-  const soon: { e: string; n: string; g: string }[] = [{ e: '❌⭕', n: 'إكس أو', g: 'from-sky-500/30 to-indigo-500/20' }, { e: '🎲', n: 'طاولة', g: 'from-amber-500/30 to-orange-500/20' }, { e: '🃏', n: 'كوتشينة', g: 'from-rose-500/30 to-pink-500/20' }];
+  const more: { k: string; e: string; n: string; d: string; g: string }[] = [
+    { k: 'xo', e: '❌⭕', n: 'إكس أو', d: 'جولة سريعة', g: 'from-sky-600 to-indigo-600' },
+    { k: 'dice', e: '🍀', n: 'حظ النرد', d: '5 رميات لكل لاعب', g: 'from-emerald-600 to-teal-600' },
+    { k: 'c4', e: '🔴', n: 'Connect Four', d: 'وصّل 4 ورا بعض', g: 'from-violet-600 to-blue-600' },
+    { k: 'bg', e: '🎲', n: 'طاولة', d: 'الكلاسيكية', g: 'from-amber-600 to-orange-600' },
+    { k: 'basra', e: '🃏', n: 'كوتشينة: بصرة', d: 'لمّ الورق', g: 'from-rose-600 to-pink-600' },
+    { k: 'uno', e: '🟥', n: 'أونو', d: 'خلّص ورقك الأول', g: 'from-red-600 to-yellow-600' },
+  ];
   const body = (
     <div className="h-full flex flex-col" dir="rtl">
       <div className="flex items-center justify-between px-4 pt-3 pb-2 shrink-0">
         <div className="flex items-center gap-2">
           <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-fuchsia-500 to-purple-600 flex items-center justify-center shadow-lg shadow-fuchsia-900/40"><Gamepad2 size={18} color="#fff" /></span>
           <h3 className="text-white font-extrabold">{step === 'list' ? 'متجر الألعاب' : 'إعدادات المباراة'}</h3>
-          <button onClick={() => onInvite(Date.now(), 0, 'c4')} className="rounded-full px-3 py-1.5 text-sm font-bold text-white bg-gradient-to-r from-violet-600 to-cyan-500 active:scale-95">🔴 Connect Four</button>
-          <button onClick={() => onInvite(Date.now(), 0, 'bg')} className="rounded-full px-3 py-1.5 text-sm font-bold text-white bg-gradient-to-r from-violet-600 to-cyan-500 active:scale-95">🎲 طاولة</button>
-          {([['basra', '🃏 كوتشينة: بصرة'], ['uno', '🟥 أونو']] as const).map(([k, l]) => <button key={k} onClick={() => onInvite(Date.now(), 0, k)} className="rounded-full px-3 py-1.5 text-sm font-bold text-white bg-gradient-to-r from-violet-600 to-cyan-500 active:scale-95">{l}</button>)}
         </div>
         <button onClick={onClose} className="p-1.5 text-gray-400 hover:text-white" aria-label="إغلاق"><X size={18} /></button>
       </div>
@@ -20233,14 +20330,13 @@ function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose
               <span className="relative block text-xs text-white/80 mt-0.5">تحدّى صاحبك على مباراة في الشات</span>
               <span className="relative inline-flex mt-3 px-5 py-1.5 rounded-full bg-white text-black text-sm font-extrabold">العب</span>
             </motion.button>
-            <p className="text-xs font-bold text-gray-400 pt-1">قريبًا</p>
-            <div className="grid grid-cols-3 gap-2.5">
-              {soon.map((g, i) => (
-                <motion.div key={g.n} initial={{ opacity: 0, y: 18, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ delay: 0.15 + i * 0.07, duration: 0.28, ease: 'easeOut' }} className={`rounded-2xl bg-gradient-to-br ${g.g} ring-1 ring-white/10 p-3 text-center opacity-80`}>
-                  <div className="text-3xl">{g.e}</div>
-                  <div className="mt-1 text-white text-xs font-bold">{g.n}</div>
-                  <div className="text-[10px] text-gray-400 mt-0.5">قريبًا</div>
-                </motion.div>
+            <div className="flex flex-col gap-2.5">
+              {more.map((g, i) => (
+                <motion.button key={g.k} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 + i * 0.05, duration: 0.22 }} whileTap={{ scale: 0.97 }} onClick={() => onInvite(Date.now(), 0, g.k)} className={`flex items-center gap-3 rounded-2xl bg-gradient-to-r ${g.g} p-3 text-start shadow-lg`}>
+                  <span className="w-12 h-12 shrink-0 rounded-xl bg-black/20 flex items-center justify-center text-2xl">{g.e}</span>
+                  <span className="min-w-0 flex-1"><span className="block text-white font-extrabold">{g.n}</span><span className="block text-xs text-white/80">{g.d}</span></span>
+                  <span className="px-3.5 py-1.5 rounded-full bg-white text-black text-xs font-extrabold">العب</span>
+                </motion.button>
               ))}
             </div>
           </div>
@@ -20320,6 +20416,8 @@ function chessSound(kind: 'move' | 'capture' | 'check') {
 function ChessGame({ game, games, meId, me, other, onMove, onResign, onDraw, onTimeout, onJoin, onNew, onClose, chat, onChat }: { chat: Message[]; onChat: (t: string) => void; game: GameInfo; games: GameInfo[]; meId: string; me: User; other: User; onMove: (mv: string) => void; onResign: () => void; onDraw: (k: 'dr' | 'da' | 'dd') => void; onTimeout: () => void; onJoin: () => void; onNew: () => void; onClose: () => void }) {
   if (game.kind === 'bg') return <Backgammon game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
   if (game.kind === 'uno' || game.kind === 'basra') return <CardGame game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
+  if (game.kind === 'xo') return <XOGame game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
+  if (game.kind === 'dice') return <DiceGame game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
   if (game.kind === 'c4') return <Connect4 game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
   const myColor: 'w' | 'b' = game.inviter === meId ? 'w' : 'b';
   const oppColor: 'w' | 'b' = myColor === 'w' ? 'b' : 'w';
@@ -20834,8 +20932,10 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
     scrollRef,
     pageVisible && !!convId,
     messages.filter(m => m.senderId !== currentUser.id && !m.read).map(m => m.id).join(','),
-    ids => {
+    seenIds => {
       if (!convId) return;
+      const top = Math.max(0, ...messages.filter(m => seenIds.includes(m.id)).map(m => m.timestamp));
+      const ids = [...new Set([...seenIds, ...messages.filter(m => m.senderId !== currentUser.id && !m.read && m.timestamp <= top).map(m => m.id)])];
       setConversations(prev => prev.map(c => c.id !== convId ? c : { ...c, messages: c.messages.map(m => (ids.includes(m.id) && m.senderId !== currentUser.id ? { ...m, read: true } : m)) }));
       void typingChannel.current?.send({ type: 'broadcast', event: 'seen', payload: { ids, from: currentUser.id } });
       void supabase.from('messages').update({ read_at: new Date().toISOString() }).in('id', ids).neq('sender_id', currentUser.id).is('read_at', null).then(({ error }) => { if (error) console.error(error); });
@@ -21185,7 +21285,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
               : <div className="text-xs text-gray-500">@{chatUser.username}</div>}
           </div>
         </button>
-        {openGame && <ChessGame game={openGame} games={games} meId={currentUser.id} me={currentUser} other={chatUser} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={messages.filter(m => m.text && !parseGame(m.text) && !parseVote(m.text) && !parsePoll(m.text) && m.timestamp >= openGame.ts).slice(-4)} onChat={t => void send({ text: t })} />}
+        {openGame && <ChessGame key={openGame.g} game={openGame} games={games} meId={currentUser.id} me={currentUser} other={chatUser} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={messages.filter(m => m.text && !parseGame(m.text) && !parseVote(m.text) && !parsePoll(m.text) && m.timestamp >= openGame.ts).slice(-4)} onChat={t => void send({ text: t })} />}
         <div className="relative flex items-center shrink-0">
           <div className="relative">
             <button onClick={() => { setShowCallMenu(v => !v); setShowBgPicker(false); }} className="p-2 hover:bg-gray-800 rounded-full transition-colors text-white shrink-0" aria-label="مكالمة" title="مكالمة"><CallIcon size={20} color="#fff" /></button>
