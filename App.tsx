@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore, startTransition, memo, useCallback, Component } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore, startTransition, memo, useCallback, Component, forwardRef } from 'react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -1058,7 +1058,7 @@ async function switchToAccount(id: string): Promise<boolean> {
     if (cur && cur.user.id !== id) rememberSession(cur);
     await detachPush(); // this browser stops getting the old account's notifications; the new one re-attaches itself
     const { data, error } = await supabase.auth.setSession({ access_token: acc.at, refresh_token: acc.rt });
-    if (error || !data.session || data.session.user.id !== id) { forgetAccount(id); hide(); return false; }
+    if (error || !data.session || data.session.user.id !== id) { hide(); window.alert('تعذر فتح الحساب. لو المشكلة اتكررت سجل دخوله تاني من «إضافة حساب».'); return false; }
     rememberSession(data.session); // refresh tokens rotate: store the new ones BEFORE the reload
     await new Promise(r => setTimeout(r, Math.max(0, 1700 - (Date.now() - t0))));
     window.location.reload(); // clean start for the new account (no stale feed/chats)
@@ -1068,7 +1068,11 @@ async function switchToAccount(id: string): Promise<boolean> {
 // Leaves the current account signed-in on the list (tokens kept, NOT revoked) and opens the sign-in / sign-up screen.
 async function addAnotherAccount() {
   await detachPush();
-  await supabase.auth.signOut({ scope: 'local' });
+  const cur = (await supabase.auth.getSession()).data.session;
+  if (cur) rememberSession(cur);
+  // signOut() revokes the refresh token on the server, so only drop the local session
+  await (supabase.auth as unknown as { _removeSession(): Promise<void> })._removeSession();
+  window.location.reload();
 }
 
 // On sign-out: stop sending this person's notifications to this browser (it re-attaches on next sign-in).
@@ -2346,6 +2350,7 @@ interface GalleryItem { src: string; name?: string; type?: 'image' | 'video' }
 // Full-screen viewer. With a `gallery` you can flip between photos/videos by swiping or with the arrows.
 function ImageViewer({ src, name, gallery, onClose }: { src: string; name?: string; gallery?: GalleryItem[]; onClose: () => void }) {
   useBackLayer(true, onClose);
+  useEffect(() => { (document.activeElement as HTMLElement | null)?.blur?.(); }, []);
   const list: GalleryItem[] = gallery && gallery.length > 1 ? gallery : [{ src, name }];
   const [idx, setIdx] = useState(Math.max(0, list.findIndex(g => g.src === src)));
   const [zoomed, setZoomed] = useState(false);
@@ -7849,7 +7854,7 @@ function EmojiPicker({ onPick, onClose, docked = false, gridH, onSticker, startO
             <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-8 min-[420px]:grid-cols-9 sm:grid-cols-12 ${gridH ? '' : 'h-60'}` : 'grid-cols-7 max-h-52'}`}>
               {tab === 'recent' && items.length === 0 && <p className="col-span-full text-center text-gray-500 text-xs pt-6 leading-6">الإيموجي اللي بتستخدمها هتظهر هنا</p>}
               {items.map(e => (
-                <button key={e} onClick={() => pick(e)} className="h-11 text-[31px] leading-[44px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
+                <button key={e} onClick={() => pick(e)} className="h-12 text-[38px] leading-[48px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
               ))}
             </div>
           )}
@@ -8677,6 +8682,7 @@ function AppInner() {
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session) rememberSession(session);
+      if (_event === 'SIGNED_OUT') { setActiveTab('feed'); setScreens([]); }
       setCurrentUserId(session?.user.id ?? null);
     });
     return () => sub.subscription.unsubscribe();
@@ -9577,7 +9583,7 @@ function AppInner() {
                         onClick={() => { setTappedTab(tab); requestAnimationFrame(() => window.setTimeout(() => { goTab(tab); }, 0)); }}
                         aria-label={label}
                         title={label}
-                        className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-[transform,background-color,color,box-shadow] duration-150 active:scale-90 ${on ? 'bg-gradient-to-br from-violet-600 to-cyan-500 text-white shadow-md shadow-violet-500/30' : 'text-gray-400 hover:text-white hover:bg-white/10'}`}
+                        className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-transform duration-100 will-change-transform active:scale-90 ${on ? 'bg-gradient-to-br from-violet-600 to-cyan-500 text-white' : 'text-gray-400 hover:text-white hover:bg-white/10'}`}
                       >
                         <Icon size={18} className="text-white" />
                         {badge > 0 && (
@@ -9912,7 +9918,7 @@ function Onboarding({ uid, name, onDone }: { uid: string; name: string; onDone: 
             <div className="mt-8 grid grid-cols-2 gap-4 w-full max-w-sm">
               {([['male', '👨', LANG === 'ar' ? 'ذكر' : 'Male'], ['female', '👩', LANG === 'ar' ? 'أنثى' : 'Female']] as const).map(([g, em, label]) => (
                 <motion.button key={g} whileTap={{ scale: 0.94 }} onClick={() => pickGender(g)}
-                  className={`flex flex-col items-center gap-2 py-8 rounded-3xl border-2 text-lg font-bold transition-colors ${gender === g ? 'bg-gradient-to-br from-violet-600/40 to-cyan-500/30 border-violet-400' : 'bg-gray-900 border-gray-800 text-gray-200'}`}>
+                  className={`flex flex-col items-center gap-2 py-8 rounded-3xl border-2 text-lg font-bold transition-colors ${gender === g ? 'bg-white/25 border-white/70 text-white' : 'bg-white/10 border-white/20 text-white'}`}>
                   <span className="text-5xl">{em}</span>{label}
                 </motion.button>
               ))}
@@ -10052,7 +10058,9 @@ function AuthScreen({ onRefresh, showLogin, setShowLogin }: {
       return;
     }
     try {
-      const url = await shrinkImage(await uploadFile(file), 256);
+      const cropped = await cropSquare(await uploadFile(file));
+      if (!cropped) return;
+      const url = await shrinkImage(cropped, 256);
       setAvatar(url);
       setUploadError('');
     } catch (err) {
@@ -15956,7 +15964,7 @@ function ProfileTab({ currentUser, users, posts, setPosts, onOpenProfile, onLoad
         <div className="px-5 pb-5 -mt-12 relative">
           <div className="flex items-end justify-between gap-3">
             <div className="rounded-full p-1 bg-gray-900 shrink-0"><ProfileStoryAvatar user={currentUser} currentUser={currentUser} users={users} /></div>
-            <button onClick={() => window.dispatchEvent(new Event('kan-open-settings'))} className="kix-grad text-white rounded-full px-4 py-2 text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-violet-900/40 active:scale-95 transition-transform"><Pencil size={15} />تعديل الملف</button>
+            <button onClick={() => { sessionStorage.setItem('kix-sec', 'profile'); window.dispatchEvent(new Event('kan-open-settings')); }} className="kix-grad text-white rounded-full px-4 py-2 text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-violet-900/40 active:scale-95 transition-transform"><Pencil size={15} />تعديل الملف</button>
           </div>
           <h2 className="mt-3 text-xl font-extrabold text-white leading-tight">{currentUser.displayName}</h2>
           <p className="text-gray-400 text-sm" dir="ltr" style={{ textAlign: 'start' }}>@{currentUser.username}</p>
@@ -17343,7 +17351,8 @@ function SettingsTab({ currentUser, setUsers }: {
   setUsers: React.Dispatch<React.SetStateAction<User[]>>;
 }) {
   const [theme, setThemeState] = useState<ThemeKey>(getTheme());
-  const [sec, setSec] = useState<string>('appearance');
+  const [sec, setSec] = useState<string>(() => sessionStorage.getItem('kix-sec') ?? '');
+  useEffect(() => { sessionStorage.removeItem('kix-sec'); }, []);
   const toggleSec = (id: string) => setSec(cur => (cur === id ? '' : id));
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [bio, setBio] = useState(currentUser.bio);
@@ -17382,7 +17391,9 @@ function SettingsTab({ currentUser, setUsers }: {
       return;
     }
     try {
-      const url = await shrinkImage(await uploadFile(file), 256);
+      const cropped = await cropSquare(await uploadFile(file));
+      if (!cropped) return;
+      const url = await shrinkImage(cropped, 256);
       setAvatar(url);
       setSaveError('');
     } catch (err) {
@@ -20146,13 +20157,54 @@ function ChessGame({ game, games, meId, me, other, onMove, onResign, onDraw, onT
   );
 }
 
+// Keeps the chat draft out of ChatView's state, so typing does not re-render the message list.
+function useDraftText() {
+  const store = useRef('');
+  const sub = useRef<(v: string) => void>(() => undefined);
+  const [, setHas] = useState(false);
+  const set = useCallback((n: string) => { store.current = n; sub.current(n); setHas(!!n.trim()); }, []);
+  return [store, set, sub] as const;
+}
+const DraftInput = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement> & { store: React.MutableRefObject<string>; sub: React.MutableRefObject<(v: string) => void> }>(({ store, sub, ...props }, ref) => {
+  const [value, setValue] = useState(store.current);
+  useLayoutEffect(() => { sub.current = setValue; setValue(store.current); }, [store, sub]);
+  return <input {...props} ref={ref} value={value} />;
+});
+// WhatsApp-style square crop: drag to move, slider to zoom. Resolves null on cancel.
+function cropSquare(src: string): Promise<string | null> {
+  return new Promise(done => {
+    const S = 640, el = document.createElement('div'), img = new Image();
+    el.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px';
+    el.innerHTML = '<canvas width="640" height="640" style="width:min(90vw,60vh);border-radius:50%;touch-action:none"></canvas><input type="range" min="1" max="4" step="0.01" value="1" style="width:70vw"><div style="display:flex;gap:32px;color:#fff;font-weight:700"><button>إلغاء</button><button>تم</button></div>';
+    const cv = el.querySelector('canvas')!, zoom = el.querySelector('input')!, [no, yes] = Array.from(el.querySelectorAll('button'));
+    let x = 0, y = 0, last: PointerEvent | null = null;
+    const draw = () => {
+      const k = S / Math.min(img.width, img.height) * Number(zoom.value), w = img.width * k, h = img.height * k;
+      const mx = (w - S) / 2, my = (h - S) / 2;
+      x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+      const g = cv.getContext('2d')!; g.clearRect(0, 0, S, S); g.drawImage(img, x - mx, y - my, w, h);
+    };
+    cv.onpointerdown = e => { last = e; cv.setPointerCapture(e.pointerId); };
+    cv.onpointerup = cv.onpointercancel = () => { last = null; };
+    cv.onpointermove = e => { if (!last) return; const k = S / cv.clientWidth; x += (e.clientX - last.clientX) * k; y += (e.clientY - last.clientY) * k; last = e; draw(); };
+    zoom.oninput = draw;
+    const close = (v: string | null) => { el.remove(); done(v); };
+    no.onclick = () => close(null);
+    yes.onclick = () => close(cv.toDataURL('image/jpeg', 0.9));
+    img.onload = () => { document.body.appendChild(el); draw(); };
+    img.onerror = () => done(src);
+    img.src = src;
+  });
+}
+
 function ChatView({ currentUser, chatUser, conversation, setConversations, onBack, allConvIds = [] }: {
   currentUser: User; chatUser: User; allConvIds?: string[];
   conversation: Conversation | undefined;
   setConversations: React.Dispatch<React.SetStateAction<Conversation[]>>;
   onBack: () => void;
 }) {
-  const [text, setText] = useState('');
+  const [textRef, setText, textSub] = useDraftText();
+  const text = textRef.current; // refreshes only when empty <-> not empty
   const [media, setMedia] = useState<{ type: 'image' | 'video' | 'file'; url: string; file: File } | null>(null);
   const [editImg, setEditImg] = useState<File | null>(null);
   const [queue, setQueue] = useState<File[]>([]);
@@ -20480,6 +20532,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   };
 
   const sendMessage = async () => {
+    const text = textRef.current;
     if (!text.trim() && !media && queue.length === 0) return;
     const rest = queue;
     const t = text, m = media, reply = replyingTo;
@@ -20603,6 +20656,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
 
   const insertEmoji = (emoji: string) => {
     const el = inputRef.current;
+    const text = textRef.current;
     const start = el?.selectionStart ?? text.length;
     const end = el?.selectionEnd ?? text.length;
     setText(text.slice(0, start) + emoji + text.slice(end));
@@ -20782,13 +20836,12 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
           const isMine = msg.senderId === currentUser.id;
           const showAvatar = idx === 0 || messages[idx - 1]?.senderId !== msg.senderId;
           return (
-            <motion.div
+            <div
               key={msg.id}
               id={`msg-${msg.id}`}
               data-unread={!isMine && !msg.read ? '1' : undefined}
               data-mids={(albumMap.first.get(msg.id) ?? [msg]).map(x => x.id).join(',')}
-              initial={false}
-              animate={{ opacity: 1, y: 0 }}
+                            
               className={`flex items-end gap-2 ${isMine ? 'flex-row-reverse' : ''}`}
             >
               {showAvatar && !isMine ? (
@@ -20983,7 +21036,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                   </div>
                 )}
               </div>
-            </motion.div>
+            </div>
           );
         })}
         {peerRecording && (
@@ -21083,11 +21136,11 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                 className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-colors active:scale-90 ${emojiOpen ? 'bg-yellow-400/20 text-yellow-300' : 'bg-gray-800 text-gray-300 hover:text-white'}`}
                 aria-label="إيموجي"
               ><Smile size={20} /></button>
-            <input
+            <DraftInput store={textRef} sub={textSub}
               ref={inputRef}
               enterKeyHint="send"
               autoComplete="off"
-              value={text} onChange={e => { setText(e.target.value); if (e.target.value) notifyTyping(); }}
+              onChange={e => { setText(e.target.value); if (e.target.value) notifyTyping(); }}
               placeholder={t('اكتب رسالة...')}
               className="flex-1 min-w-0 h-10 px-4 bg-gray-800 rounded-full text-[16px] text-white placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
               onFocus={() => { setEmojiOpen(false); setToolsOpen(false); }}
