@@ -18,7 +18,7 @@ import {
 import './kix-gradients.css';
 import { supabase, isConfigured } from './supabase';
 import { bumpInterests, bumpAffinity, saveHobbies, rankItems, rankChannels, type RankEnv } from './interests'; // what shows first = interests.ts
-import { applyThemeIcon, themedLogoUrl, themedPngUrl } from './themeIcon';
+import { ICON_PALETTES, applyThemeIcon, themedLogoUrl, themedPngUrl } from './themeIcon';
 
 // ============ Language (Arabic is the default; English is added first for the main screens) ============
 type Lang = string;
@@ -5259,34 +5259,70 @@ function ToastBanner({ toast, onClose }: { toast: InAppToast; onClose: () => voi
 }
 
 // ============ Intro screen while the app starts ============
+const kixTheme = () => { try { return localStorage.getItem('kan-theme') || 'kan'; } catch { return 'kan'; } };
+const kixColors = () => ICON_PALETTES[kixTheme()] ?? ICON_PALETTES.kan;
+
+// A beam of light becomes the "I", then K and X open out of it.
 function SplashScreen() {
+  const { a, b } = kixColors();
   return (
-    <div dir={DIR} className="fixed inset-0 bg-gray-950 flex flex-col items-center justify-center overflow-hidden">
-      <div aria-hidden className="absolute inset-0" style={{ background: 'radial-gradient(40rem 26rem at 50% 38%, rgba(124,58,237,0.30), transparent 62%), radial-gradient(28rem 20rem at 88% 88%, rgba(6,182,212,0.16), transparent 60%)' }} />
-      <motion.div
-        initial={{ scale: 0.55, opacity: 0, rotate: -10 }}
-        animate={{ scale: 1, opacity: 1, rotate: 0 }}
-        transition={{ type: 'spring', damping: 13, stiffness: 120 }}
-        className="relative"
-      >
-        {[0, 1].map(i => (
-          <motion.span
-            key={i}
-            aria-hidden
-            className="absolute inset-0 rounded-[28px] border border-violet-400/40"
-            initial={{ scale: 1, opacity: 0.6 }}
-            animate={{ scale: 1.8 + i * 0.5, opacity: 0 }}
-            transition={{ duration: 2.2, repeat: Infinity, delay: i * 0.8, ease: 'easeOut' }}
-          />
-        ))}
-        <img decoding="async" src={LOGO_URL} alt="KIX" className="relative w-24 h-24 rounded-[28px] shadow-2xl shadow-violet-500/40" />
-      </motion.div>
-      <motion.h1 initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3, duration: 0.5 }} className="relative mt-7 text-5xl font-extrabold tracking-[0.3em] pl-[0.3em] kan-gradient-text">KIX</motion.h1>
-      <motion.p initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.55, duration: 0.5 }} className="relative mt-2 text-sm text-gray-400">شبكة التواصل الاجتماعي</motion.p>
-      <div dir="ltr" className="absolute bottom-[max(2.5rem,env(safe-area-inset-bottom))] w-40 h-1 rounded-full bg-white/10 overflow-hidden">
-        <motion.div className="h-full w-1/2 rounded-full bg-gradient-to-r from-violet-500 to-cyan-400" initial={{ x: '-100%' }} animate={{ x: '220%' }} transition={{ duration: 1.2, repeat: Infinity, ease: 'easeInOut' }} />
-      </div>
+    <div dir="ltr" className="fixed inset-0 bg-gray-950 flex items-center justify-center overflow-hidden">
+      <style>{`
+        .kx-stage{animation:kx-push 5s cubic-bezier(.2,.6,.2,1) both}
+        .kx-i{transform-origin:180px 60px;animation:kx-beam 1s cubic-bezier(.7,0,.2,1) both}
+        .kx-k{animation:kx-k .8s .75s cubic-bezier(.16,1,.3,1) both}
+        .kx-x{animation:kx-x .8s .75s cubic-bezier(.16,1,.3,1) both}
+        .kx-shine{animation:kx-shine .9s 1.55s ease-in-out both}
+        .kx-glow{animation:kx-glow 1.6s .7s ease-out both}
+        @keyframes kx-push{from{transform:scale(.9)}to{transform:scale(1.14)}}
+        @keyframes kx-beam{0%{transform:scale(.06,0)}55%{transform:scale(.08,7)}100%{transform:scale(1)}}
+        @keyframes kx-k{from{transform:translateX(100px);opacity:0}to{transform:none;opacity:1}}
+        @keyframes kx-x{from{transform:translateX(-100px);opacity:0}to{transform:none;opacity:1}}
+        @keyframes kx-shine{from{transform:translateX(-120px) skewX(-20deg)}to{transform:translateX(460px) skewX(-20deg)}}
+        @keyframes kx-glow{0%{opacity:0;transform:scale(.2)}45%{opacity:.6}100%{opacity:.28;transform:scale(1)}}
+      `}</style>
+      <div aria-hidden className="kx-glow absolute w-[36rem] h-[36rem] rounded-full" style={{ background: `radial-gradient(closest-side, ${a}, transparent)` }} />
+      <svg viewBox="0 0 360 120" className="kx-stage relative w-[74vw] max-w-md overflow-visible" role="img" aria-label="KIX">
+        <defs>
+          <linearGradient id="kx-g" gradientUnits="userSpaceOnUse" x1="20" y1="0" x2="340" y2="120">
+            <stop offset="0" stopColor={a} /><stop offset="1" stopColor={b} />
+          </linearGradient>
+          <clipPath id="kx-c">
+            <path d="M20 10H52V50L98 10H142L82 62L144 110H100L52 72V110H20Z" />
+            <rect x="164" y="10" width="32" height="100" />
+            <path d="M216 10H254L278 43L302 10H340L298 60L342 110H303L278 77L253 110H214L258 60Z" />
+          </clipPath>
+        </defs>
+        <path className="kx-k" fill="url(#kx-g)" d="M20 10H52V50L98 10H142L82 62L144 110H100L52 72V110H20Z" />
+        <rect className="kx-i" fill="url(#kx-g)" x="164" y="10" width="32" height="100" />
+        <path className="kx-x" fill="url(#kx-g)" d="M216 10H254L278 43L302 10H340L298 60L342 110H303L278 77L253 110H214L258 60Z" />
+        <g clipPath="url(#kx-c)"><rect className="kx-shine" x="0" y="0" width="46" height="120" fill="#fff" opacity=".55" /></g>
+      </svg>
     </div>
+  );
+}
+
+// Header name: written by hand, stroke after stroke.
+function KixSignature() {
+  const { a, b } = kixColors();
+  const strokes: [string, number, number][] = [
+    ['M15 8C14 19 11 31 8 41', 0.15, 0.35],
+    ['M35 9C29 18 21 23 13 25', 0.5, 0.3],
+    ['M13 25C22 23 22 33 27 38C31 43 39 36 48 22C46 29 42 40 49 40C53 40 57 34 61 28', 0.8, 0.9],
+    ['M61 28C67 20 68 29 71 34C74 42 79 43 89 33', 1.7, 0.5],
+    ['M85 22C79 26 69 38 61 41', 2.2, 0.3],
+    ['M50 13L50.5 14', 2.5, 0.15],
+  ];
+  return (
+    <h1 dir="ltr" className="leading-none">
+      <svg viewBox="2 2 94 46" className="h-10 w-auto overflow-visible" role="img" aria-label="KIX">
+        <style>{`.kx-ink{stroke-dasharray:1 2;animation:kx-write linear both}@keyframes kx-write{from{stroke-dashoffset:1;opacity:0}1%{opacity:1}to{stroke-dashoffset:0;opacity:1}}`}</style>
+        <defs><linearGradient id="kx-sig" gradientUnits="userSpaceOnUse" x1="8" y1="0" x2="90" y2="0"><stop offset="0" stopColor={a} /><stop offset="1" stopColor={b} /></linearGradient></defs>
+        {strokes.map(([d, delay, dur]) => (
+          <path key={d} className="kx-ink" d={d} pathLength={1} fill="none" stroke="url(#kx-sig)" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" style={{ animationDelay: `${delay}s`, animationDuration: `${dur}s` }} />
+        ))}
+      </svg>
+    </h1>
   );
 }
 
@@ -7810,10 +7846,10 @@ function EmojiPicker({ onPick, onClose, docked = false, gridH, onSticker, startO
       <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} className="overflow-hidden">
         <motion.div key={tab} initial={{ opacity: 0, x: dirn * (DIR === 'rtl' ? -28 : 28) }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.16 }}>
           {tab === 'shop' && onSticker ? <KixStore inline onClose={() => goTo('recent')} onPick={async st => { const sv = await storeToSaved(st); if (sv) onSticker(sv); }} /> : tab === 'stk' && onSticker ? <StickerPane onSend={onSticker} /> : (
-            <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-6 min-[420px]:grid-cols-7 sm:grid-cols-10 ${gridH ? '' : 'h-60'}` : 'grid-cols-8 max-h-52'}`}>
+            <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-8 min-[420px]:grid-cols-9 sm:grid-cols-12 ${gridH ? '' : 'h-60'}` : 'grid-cols-7 max-h-52'}`}>
               {tab === 'recent' && items.length === 0 && <p className="col-span-full text-center text-gray-500 text-xs pt-6 leading-6">الإيموجي اللي بتستخدمها هتظهر هنا</p>}
               {items.map(e => (
-                <button key={e} onClick={() => pick(e)} className="h-[60px] text-[56px] leading-[60px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
+                <button key={e} onClick={() => pick(e)} className="h-11 text-[31px] leading-[44px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
               ))}
             </div>
           )}
@@ -9123,9 +9159,11 @@ function AppInner() {
   // Videos and My Profile stay mounted once opened, so coming back to them shows exactly what you were doing (the open video, the scroll, the sub-tab).
   const [kept, setKept] = useState<{ videos: boolean; profile: boolean }>({ videos: false, profile: false });
   useEffect(() => { if (activeTab === 'videos' || activeTab === 'profile') setKept(k => (k[activeTab] ? k : { ...k, [activeTab]: true })); }, [activeTab]);
+  const [tappedTab, setTappedTab] = useState<string | null>(null);
+  useEffect(() => { setTappedTab(null); }, [activeTab]);
   const goTab = (tab: typeof activeTab) => {
     startTransition(() => {
-      setScreens([]);
+      setTappedTab(null); setScreens([]);
       setActiveTab(tab);
     });
   };
@@ -9283,7 +9321,7 @@ function AppInner() {
     return () => { document.removeEventListener('gesturestart', noPinch as EventListener); document.removeEventListener('gesturechange', noPinch as EventListener); window.removeEventListener('wheel', noCtrlWheel) };
   }, []);
   useEffect(() => {
-    const t = window.setTimeout(() => setIntroDone(true), 1500);
+    const t = window.setTimeout(() => setIntroDone(true), 2600);
     return () => window.clearTimeout(t);
   }, []);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -9511,10 +9549,7 @@ function AppInner() {
       <header className="fixed top-0 left-0 right-0 z-50 bg-gray-950/90 md:bg-gray-950/70 md:backdrop-blur-xl border-b border-white/5">
         <div className="w-full px-3 min-[400px]:px-4 md:px-6 py-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <img decoding="async" src={LOGO_URL} alt="" className="w-8 h-8 rounded-lg" />
-            <h1 className="text-xl font-bold kan-gradient-text">
-              KIX
-            </h1>
+            <KixSignature />
           </div>
           <div ref={menuRef} className="relative flex items-center">
             <AnimatePresence initial={false}>
@@ -9524,7 +9559,7 @@ function AppInner() {
                   initial={{ opacity: 0, x: DIR === 'ltr' ? 12 : -12, scale: 0.96 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
                   exit={{ opacity: 0, x: DIR === 'ltr' ? 12 : -12, scale: 0.96, transition: { duration: 0.12, ease: 'easeIn' } }}
-                  transition={{ type: 'tween', duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  transition={{ type: 'tween', duration: 0.13, ease: [0.22, 1, 0.36, 1] }}
                   style={{ willChange: 'transform, opacity' }}
                   className="absolute end-full me-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 p-1 rounded-full bg-gray-900/95 border border-white/10 shadow-lg shadow-black/30"
                 >
@@ -9535,11 +9570,11 @@ function AppInner() {
                     { tab: 'market' as const, label: t('الأسواق'), Icon: StoreIcon, badge: 0 },
                     { tab: 'settings' as const, label: t('الإعدادات'), Icon: Settings, badge: 0 },
                   ]).map(({ tab, label, Icon, badge }) => {
-                    const on = activeTab === tab && !viewedUserId;
+                    const on = tappedTab ? tappedTab === tab : activeTab === tab && !viewedUserId;
                     return (
                       <button
                         key={tab}
-                        onClick={() => goTab(tab)}
+                        onClick={() => { setTappedTab(tab); requestAnimationFrame(() => window.setTimeout(() => { goTab(tab); }, 0)); }}
                         aria-label={label}
                         title={label}
                         className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-[transform,background-color,color,box-shadow] duration-150 active:scale-90 ${on ? 'bg-gradient-to-br from-violet-600 to-cyan-500 text-white shadow-md shadow-violet-500/30' : 'text-gray-400 hover:text-white hover:bg-white/10'}`}

@@ -1,9 +1,14 @@
+/* KIX gradient colours: change them here and the whole app follows. */
+:root {
+  --kix-g1: #7c3aed;
+  --kix-g2: #06b6d4;
+  --kix-grad-angle: 90deg;
+}
+.kix-grad { background-image: linear-gradient(var(--kix-grad-angle), var(--kix-g1), var(--kix-g2)); }
+.kix-grad-text { background-image: linear-gradient(var(--kix-grad-angle), var(--kix-g1), var(--kix-g2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
-/* Steadier, smoother touch: no 300 ms tap delay, no grey tap flash, no image dragging. */
-button, [role='button'], a, label, select, summary { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-img, video, canvas { -webkit-user-drag: none; }
-video { background: #000; }
-input, textarea { -webkit-tap-highlight-color: transparent; }
-img, video, canvas { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-*, *::before, *::after { -webkit-touch-callout: none !important; }
-a, img, video { -webkit-user-drag: none; }
+/* No pinch-zoom on the page itself (pictures zoom in the image viewer). */
+html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
+
+/* Smooth keyboard: only elements that ask for a transition get one. Screens sized to the keyboard never animate their size. */
+[style*="--kix-vh"] { transition: none !important; }
