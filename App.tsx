@@ -3,6 +3,7 @@ import type React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import KixMarket, { MyBrandChip } from './KixMarket';
+import { KixGame, KixInvite, KIX_GAMES, gameDef } from './KixGames';
 import {
   Home, Search, User, Store as StoreIcon, Settings, LogOut, Heart,
   MessageCircle, Send, Image as ImageIcon, Video, Trash2,
@@ -788,21 +789,25 @@ function markDelivered(me: string) {
   });
 }
 
+const DM_COLS = 'id, conversation_id, sender_id, text, media_path, media_type, media_duration, media_name, media_size, reply_to_id, shared_post_id, shared_comment_id, read_at, delivered_at, edited_at, created_at, message_reactions(user_id, emoji)';
 async function loadConversations(me: string): Promise<Conversation[]> {
-  const [convs, msgs, bgs] = await Promise.all([
+  const [convs, msgs, bgs, hidden] = await Promise.all([
     supabase.from('conversations').select('id, user_a, user_b, last_activity'),
     supabase
       .from('messages')
-      .select('id, conversation_id, sender_id, text, media_path, media_type, media_duration, media_name, media_size, reply_to_id, shared_post_id, shared_comment_id, read_at, delivered_at, edited_at, created_at, message_reactions(user_id, emoji)')
+      .select(DM_COLS)
+      .or(`text.is.null,and(text.not.like.${GAME_TAG}*,text.not.like.${VOTE_TAG}*)`)
       .order('created_at', { ascending: false })
       .limit(500),
     supabase.from('chat_backgrounds').select('conversation_id, type, value').eq('user_id', me),
+    supabase.from('messages').select(DM_COLS).or(`text.like.${GAME_TAG}*,text.like.${VOTE_TAG}*`).order('created_at', { ascending: false }).limit(1000),
   ]);
+  if (hidden.error) throw hidden.error;
   if (convs.error) throw convs.error;
   if (msgs.error) throw msgs.error;
   if (bgs.error) throw bgs.error;
 
-  const rows = ((msgs.data ?? []) as unknown as MessageRow[]).slice().reverse();
+  const rows = ([...(msgs.data ?? []), ...(hidden.data ?? [])] as unknown as MessageRow[]).sort((x, y) => Date.parse(x.created_at) - Date.parse(y.created_at));
   const bgRows = (bgs.data ?? []) as { conversation_id: string; type: ChatBackground['type']; value: string }[];
   const imagePath = (value: string) => value.replace(/^storage:/, '');
   const defRow = kixReadDefBg();
@@ -4447,6 +4452,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
   const [openGid, setOpenGid] = useState<string | null>(null);
   const games = useMemo(() => collectGames(group.messages, currentUser.id, '', true), [group.messages, currentUser.id]);
   const openGame = games.find(x => x.g === openGid) ?? null;
+  useBackLayer(openGid !== null, () => setOpenGid(null), 40);
   const sendGame = (d: GameMsg) => { void send({ text: gameText(d) }); };
   const gPrev = useRef<Map<string, string> | null>(null);
   const [gTick, setGTick] = useState(0);
@@ -4463,7 +4469,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
     const prev = gPrev.current; gPrev.current = cur;
     if (!prev) return;
     for (const g of games) {
-      if (g.inviter !== currentUser.id && g.invitee !== currentUser.id) continue;
+      if (g.kind ? !g.players.includes(currentUser.id) : g.inviter !== currentUser.id && g.invitee !== currentUser.id) continue;
       const was = prev.get(g.g);
       if (cur.get(g.g) === 'r' && (was === 'p' || was === 'w')) { setOpenGid(o => o ?? g.g); break; }
     }
@@ -4604,8 +4610,8 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                     {m.text && (parseGame(m.text)?.k === 'inv' ? (() => {
                       const gi = games.find(x => x.g === parseGame(m.text)?.g); if (!gi) return null;
                       const player = gi.inviter === currentUser.id || gi.invitee === currentUser.id;
-                      if (gi.accepted && !player) return <div className="rounded-2xl bg-[#2b2f3a] ring-1 ring-white/15 px-3.5 py-2.5 text-white text-xs min-w-[13rem]">♞ شطرنج: {person(gi.inviter)?.displayName ?? 'لاعب'} ضد {person(gi.invitee)?.displayName ?? 'لاعب'}{gi.winner ? (gi.winner === 'draw' ? ' · تعادل' : ` · فاز ${person(gi.winner)?.displayName ?? 'لاعب'}`) : ' · جارية الآن'}</div>;
-                      return <GameInviteCard open game={gi} games={games} meId={currentUser.id} other={gameOpp(gi)} onAccept={() => sendGame({ k: 'acc', g: gi.g })} onDecline={() => undefined} onOpen={() => setOpenGid(gi.g)} />;
+                      if (!gi.kind && gi.accepted && !player) return <div className="rounded-2xl bg-[#2b2f3a] ring-1 ring-white/15 px-3.5 py-2.5 text-white text-xs min-w-[13rem]">♞ شطرنج: {person(gi.inviter)?.displayName ?? 'لاعب'} ضد {person(gi.invitee)?.displayName ?? 'لاعب'}{gi.winner ? (gi.winner === 'draw' ? ' · تعادل' : ` · فاز ${person(gi.winner)?.displayName ?? 'لاعب'}`) : ' · جارية الآن'}</div>;
+                      return <GameInviteCard open game={gi} games={games} meId={currentUser.id} other={gameOpp(gi)} onAccept={() => sendGame({ k: 'acc', g: gi.g })} onDecline={() => undefined} onOpen={() => setOpenGid(gi.g)} onStart={() => sendGame({ k: 'go', g: gi.g })} nameOf={id => person(id)?.displayName ?? 'لاعب'} />;
                     })() : parseLocMsg(m.text) ? <ChatLocation loc={parseLocMsg(m.text)!} /> : parsePoll(m.text) ? <ChatPoll id={m.id} text={m.text} all={group.messages} meId={currentUser.id} onVote={i => void send({ text: VOTE_TAG + JSON.stringify({ p: m.id, i }) })} /> : <p className="whitespace-pre-wrap" dir="auto" style={emojiOnlyStyle(m.text)}><Linkified text={m.text} /></p>)}
                   </div>
                   <span className="text-[10px] text-gray-500 mt-1 flex items-center gap-1">
@@ -4700,7 +4706,8 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
             )}
             <AnimatePresence>
               {pollOpen && <PollComposer onClose={() => setPollOpen(false)} onSend={(q, o) => { setPollOpen(false); void send({ text: POLL_TAG + JSON.stringify({ q, o }) }); }} />}
-              {openGame && (openGame.inviter === currentUser.id || openGame.invitee === currentUser.id) && <ChessGame key={openGame.g} game={openGame} games={games} meId={currentUser.id} me={currentUser} other={gameOpp(openGame)} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={[]} onChat={t => void send({ text: t })} />}
+              {openGame?.kind && openGame.players.includes(currentUser.id) && <KixGame key={openGame.g} game={openGame} meId={currentUser.id} nameOf={id => person(id)?.displayName ?? 'لاعب'} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onClose={() => setOpenGid(null)} />}
+              {openGame && !openGame.kind && (openGame.inviter === currentUser.id || openGame.invitee === currentUser.id) && <ChessGame key={openGame.g} game={openGame} games={games} meId={currentUser.id} me={currentUser} other={gameOpp(openGame)} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={[]} onChat={t => void send({ text: t })} />}
             </AnimatePresence>
             {queue.length > 0 && <QueueChip files={queue} onRemove={i => setQueue(q => q.filter((_, j) => j !== i))} onClear={() => setQueue([])} />}
             {Object.keys(ups).length > 0 && <UploadBar ups={ups} />}
@@ -4713,7 +4720,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
                 className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-colors active:scale-90 ${emojiOpen ? 'bg-yellow-400/20 text-yellow-300' : 'bg-gray-800 text-gray-300 hover:text-white'}`}
                 aria-label="إيموجي"
               ><Smile size={20} /></button>
-              <input
+              <ChatBox
                 ref={inputRef}
                 enterKeyHint="send"
                 autoComplete="off"
@@ -4735,7 +4742,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
               )}
             </div>
           <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
-          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{showGames && <GameStore members={group.members.length} key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc, m, seats) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m, s: seats }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
           {emojiOpen && <EmojiPicker docked gridH={emojiGridH()} onPick={em => setText(t => t + em)} onClose={() => setEmojiOpen(false)} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
           </div>
@@ -4762,7 +4769,7 @@ function GroupChatView({ currentUser, group, users, setGroups, reload, onBack }:
         )}
         {infoOpen && <GroupInfoSheet group={group} users={users} me={currentUser} reload={reload} onClose={() => setInfoOpen(false)} onLeft={() => { setInfoOpen(false); void reload(); onBack(); }} />}
       </div>
-    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
+    <AnimatePresence initial={false}>{showGames && <GameStore members={group.members.length} key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc, m, seats) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m, s: seats }); setShowGames(false); }} />}</AnimatePresence>
     </div>
   );
 }
@@ -7935,7 +7942,7 @@ function EmojiPicker({ onPick, onClose, docked = false, gridH, onSticker, startO
       <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} className="overflow-hidden">
         <motion.div key={tab} initial={{ opacity: 0, x: dirn * (DIR === 'rtl' ? -28 : 28) }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.16 }}>
           {tab === 'shop' && onSticker ? <KixStore inline onClose={() => goTo('recent')} onPick={async st => { const sv = await storeToSaved(st); if (sv) onSticker(sv); }} /> : tab === 'stk' && onSticker ? <StickerPane onSend={onSticker} /> : (
-            <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-8 min-[420px]:grid-cols-9 sm:grid-cols-12 ${gridH ? '' : 'h-60'}` : 'grid-cols-7 max-h-52'}`}>
+            <div style={docked && gridH ? { height: gridH } : undefined} className={`grid gap-0.5 p-2 overflow-y-auto overscroll-contain content-start ${docked ? `grid-cols-7 min-[420px]:grid-cols-8 sm:grid-cols-12 ${gridH ? '' : 'h-60'}` : 'grid-cols-7 max-h-52'}`}>
               {tab === 'recent' && items.length === 0 && <p className="col-span-full text-center text-gray-500 text-xs pt-6 leading-6">الإيموجي اللي بتستخدمها هتظهر هنا</p>}
               {items.map(e => (
                 <button key={e} onClick={() => pick(e)} className="h-12 text-[44px] leading-[48px] rounded-xl hover:bg-gray-800 active:scale-125 transition-transform overflow-visible" style={{ touchAction: 'manipulation' }}>{e}</button>
@@ -9662,7 +9669,7 @@ function AppInner() {
 
   return (
     <div dir={DIR} className="min-h-[100dvh] bg-gray-950 text-white font-sans overflow-x-clip">
-      <style>{'html,body{touch-action:pan-x pan-y;scrollbar-width:none!important;-ms-overflow-style:none;-webkit-text-size-adjust:100%;overflow-x:hidden;overscroll-behavior-y:none;scroll-behavior:auto;-webkit-tap-highlight-color:transparent}img,video{-webkit-user-drag:none}.post-card{contain:layout style}[id^="msg-"],[id^="gmsg-"]{contain:layout style}.overflow-y-auto,.overflow-y-scroll{-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}.no-scrollbar,[class*=overflow-y-auto],[class*=overflow-x-auto]{-webkit-overflow-scrolling:touch}button,a{touch-action:manipulation}@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}@media (max-width:640px){input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]),textarea,select{font-size:16px!important}}'}</style>
+      <style>{'html,body{touch-action:pan-x pan-y;scrollbar-width:none!important;-ms-overflow-style:none;-webkit-text-size-adjust:100%;overflow-x:hidden;overscroll-behavior-y:none;scroll-behavior:auto;-webkit-tap-highlight-color:transparent}img,video{-webkit-user-drag:none}.post-card{contain:layout style}[id^="msg-"],[id^="gmsg-"]{contain:layout style}.overflow-y-auto,.overflow-y-scroll{-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}.no-scrollbar,[class*=overflow-y-auto],[class*=overflow-x-auto]{-webkit-overflow-scrolling:touch}button,a{touch-action:manipulation}:where(button,[role=button]){transition:scale .14s cubic-bezier(.3,.7,.4,1.4)}button:active:not(:disabled),[role=button]:active{scale:.94}@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}@media (max-width:640px){input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]),textarea:not([data-big]),select{font-size:16px!important}}'}</style>
       <KanDialogHost />
       <AnimatePresence>{toast && <ToastBanner key={toast.id} toast={toast} onClose={() => setToast(null)} />}</AnimatePresence>
       <CallHost currentUser={currentUser} users={users} />
@@ -10534,35 +10541,39 @@ function Feed({ posts, setPosts, users, currentUser, onOpenProfile, frontier, ha
 function PostCarousel({ items, poster, onTap }: { items: NonNullable<Post['extraMedia']>; poster?: string; onTap?: (open: () => void) => void }) {
   const [viewer, setViewer] = useState<{ src: string; name?: string } | null>(null);
   const [cur, setCur] = useState(0);
-  const ref = useRef<HTMLDivElement>(null);
-  const touch = useRef<{ x: number; y: number; left: number; i: number } | null>(null);
+  const [dx, setDx] = useState(0);
+  const drag = useRef<{ x: number; y: number; lock: 'x' | 'y' | null } | null>(null);
+  const swiped = useRef(false);
   const gallery: GalleryItem[] = items.filter(m => m.type !== 'file').map(m => ({ src: m.url, name: m.name, type: m.type as 'image' | 'video' }));
-  const onScroll = () => {
-    const el = ref.current;
-    if (el && el.clientWidth) setCur(Math.round(el.scrollLeft / el.clientWidth));
+  const jump = (i: number) => setCur(Math.max(0, Math.min(items.length - 1, i)));
+  const end = (w: number) => {
+    const d = drag.current; drag.current = null;
+    // finger moves right-to-left = next, left-to-right = previous
+    if (d?.lock === 'x' && Math.abs(dx) > Math.min(60, w * 0.15)) jump(cur + (dx < 0 ? 1 : -1));
+    setDx(0);
   };
-  const jump = (i: number) => ref.current?.scrollTo({ left: i * (ref.current?.clientWidth ?? 0), behavior: 'smooth' });
   return (
     <div className="relative">
-      <div ref={ref} dir="ltr" onScroll={onScroll}
-        onTouchStart={e => { const t = e.touches[0]; touch.current = { x: t.clientX, y: t.clientY, left: e.currentTarget.scrollLeft, i: cur }; }}
-        onTouchEnd={e => {
-          const st = touch.current, t = e.changedTouches[0]; touch.current = null;
-          if (!st) return;
-          const dx = t.clientX - st.x, el = e.currentTarget;
-          // backup for when the browser does not scroll the strip by itself
-          if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(t.clientY - st.y) * 1.2 || Math.abs(el.scrollLeft - st.left) > 8) return;
-          jump(Math.max(0, Math.min(items.length - 1, st.i + (dx < 0 ? 1 : -1))));
+      <div dir="ltr" data-noswipe className="relative overflow-hidden rounded-xl max-lg:rounded-none bg-black" style={{ touchAction: 'pan-y' }}
+        onTouchStart={e => e.stopPropagation()} onTouchMove={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}
+        onPointerDown={e => { swiped.current = false; if ((e.target as HTMLElement).closest('input,button')) return; drag.current = { x: e.clientX, y: e.clientY, lock: null }; }}
+        onPointerMove={e => {
+          const d = drag.current; if (!d) return;
+          const mx = e.clientX - d.x, my = e.clientY - d.y;
+          if (!d.lock && Math.hypot(mx, my) > 8) { d.lock = Math.abs(mx) > Math.abs(my) ? 'x' : 'y'; if (d.lock === 'x') e.currentTarget.setPointerCapture(e.pointerId); }
+          if (d.lock === 'x') { swiped.current = true; setDx((cur === 0 && mx > 0) || (cur === items.length - 1 && mx < 0) ? mx / 3 : mx); }
         }}
-        className="flex overflow-x-auto snap-x snap-mandatory rounded-xl no-scrollbar" style={{ scrollbarWidth: 'none' }}>
+        onPointerUp={e => end(e.currentTarget.clientWidth)} onPointerCancel={() => { drag.current = null; setDx(0); }}
+        onClickCapture={e => { if (swiped.current) { e.stopPropagation(); e.preventDefault(); swiped.current = false; } }}>
+        <div className="flex" style={{ transform: `translateX(calc(${-cur * 100}% + ${dx}px))`, transition: dx ? 'none' : 'transform .28s cubic-bezier(.22,.8,.3,1)' }}>
         {items.map((m, i) => (
-          <div key={`${m.url}-${i}`} className="relative w-full shrink-0 snap-center bg-gray-800/60 flex items-center justify-center">
+          <div key={`${m.url}-${i}`} className="relative w-full shrink-0 aspect-[4/5] max-h-[75vh] bg-black flex items-center justify-center">
             {m.type === 'image' ? (
               <img decoding="async" src={m.url} alt="" loading={i === 0 ? 'eager' : 'lazy'} draggable={false}
                 onClick={e => { e.stopPropagation(); const open = () => setViewer({ src: m.url, name: m.name }); onTap ? onTap(open) : open(); }}
-                className="w-full max-h-[70vh] object-cover cursor-zoom-in" />
+                className="w-full h-full object-cover cursor-zoom-in select-none" />
             ) : m.type === 'video' ? (
-              <VideoPlayer src={m.url} poster={i === 0 ? poster : undefined} className="w-full max-h-[70vh]" viewAutoplay tapUi onEnded={() => { if (i < items.length - 1) jump(i + 1); }} />
+              Math.abs(i - cur) <= 1 ? <VideoPlayer src={m.url} poster={i === 0 ? poster : undefined} className="w-full max-h-full" viewAutoplay={i === cur} tapUi onEnded={() => { if (i < items.length - 1) jump(i + 1); }} /> : null
             ) : (
               <div className="w-full h-40 flex items-center gap-3 px-4" dir={DIR}>
                 <FileText size={32} className="text-cyan-400 shrink-0" />
@@ -10572,13 +10583,14 @@ function PostCarousel({ items, poster, onTap }: { items: NonNullable<Post['extra
             )}
           </div>
         ))}
+        </div>
       </div>
       {items.length > 1 && (
         <>
           <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/60 text-white text-[11px] tabular-nums pointer-events-none">{cur + 1}/{items.length}</span>
-          <div className="flex justify-center gap-1.5 mt-2">
+          <div className="flex justify-center items-center gap-1.5 mt-2" dir="ltr">
             {items.map((_, i) => (
-              <button key={i} onClick={e => { e.stopPropagation(); jump(i); }} aria-label={`الصورة ${i + 1}`} className={`h-1.5 rounded-full transition-all ${i === cur ? 'w-4 bg-violet-400' : 'w-1.5 bg-white/25'}`} />
+              <button key={i} onClick={e => { e.stopPropagation(); jump(i); }} aria-label={`الصورة ${i + 1}`} className={`w-1.5 h-1.5 rounded-full transition-all ${i === cur ? 'bg-sky-400 scale-125' : Math.abs(i - cur) > 2 ? 'bg-white/25 scale-75' : 'bg-white/35'}`} />
             ))}
           </div>
         </>
@@ -19732,7 +19744,7 @@ function ScrollDownFab({ fab, onClick }: { fab: ChatFab; onClick: () => void }) 
 // Everything travels as hidden chat messages (same trick as poll votes), so no new tables are needed:
 // invite (with start time) -> accept/decline -> moves -> resign. Results and the win counter are derived from them.
 const GAME_TAG = '⟦g⟧';
-type GameMsg = { k: 'inv' | 'acc' | 'dec' | 'mv' | 'res' | 'dr' | 'da' | 'dd' | 'to' | 'jn'; g: string; at?: number; tc?: number; n?: number; m?: string };
+type GameMsg = { k: 'inv' | 'acc' | 'dec' | 'mv' | 'res' | 'dr' | 'da' | 'dd' | 'to' | 'jn' | 'go'; g: string; at?: number; tc?: number; n?: number; m?: string; s?: number };
 function parseGame(t?: string | null): GameMsg | null {
   if (!t || !t.startsWith(GAME_TAG)) return null;
   try { const d = JSON.parse(t.slice(GAME_TAG.length)); return d && typeof d.g === 'string' && typeof d.k === 'string' ? (d as GameMsg) : null; } catch { return null; }
@@ -19846,7 +19858,8 @@ const chessParse = (s: CState, str: string): CMove | undefined => chessLegal(s, 
 
 // ---- game state derived from the chat ----
 type GameInfo = {
-  kind?: string; // 'c4' = Connect Four, empty = chess
+  kind?: string; // a key of KIX_GAMES, empty = chess
+  players: string[]; seats: number; // used by every game except chess
   g: string; inviter: string; invitee: string; at: number; ts: number; tc: number; // tc = minutes per player (0 = no clock)
   accepted: boolean | null; moves: string[]; st: CState; status: ChessStatus; last?: [number, number];
   startTs: number; lastTs: number; spent: { w: number; b: number }; ready: boolean; joinedBy: string[];
@@ -19862,17 +19875,32 @@ function collectGames(msgs: { senderId: string; text?: string | null; timestamp:
     const d = parseGame(m.text);
     if (!d) continue;
     if (d.k === 'inv') {
-      if (!by.has(d.g)) by.set(d.g, { g: d.g, kind: d.m, inviter: m.senderId, invitee: open ? '' : m.senderId === meId ? otherId : meId, at: d.at ?? m.timestamp, ts: m.timestamp, tc: Math.max(0, Math.min(60, d.tc ?? 0)), accepted: null, moves: [], st: chessStart(), status: 'play', startTs: 0, lastTs: 0, spent: { w: 0, b: 0 }, winner: null, ready: false, joinedBy: [] });
+      if (!by.has(d.g)) by.set(d.g, { g: d.g, kind: d.m, players: [m.senderId], seats: Math.max(2, Math.min(gameDef(d.m)?.max ?? 2, d.s ?? 2)), inviter: m.senderId, invitee: open ? '' : m.senderId === meId ? otherId : meId, at: d.at ?? m.timestamp, ts: m.timestamp, tc: Math.max(0, Math.min(60, d.tc ?? 0)), accepted: null, moves: [], st: chessStart(), status: 'play', startTs: 0, lastTs: 0, spent: { w: 0, b: 0 }, winner: null, ready: false, joinedBy: [] });
       continue;
     }
     const gi = by.get(d.g);
     if (!gi) continue;
+    if (gi.kind) { // every game except chess: 2 or more players, moves replayed in the order they arrive
+      const idx = gi.players.indexOf(m.senderId);
+      if (d.k === 'acc' && gi.accepted === null && idx < 0 && gi.players.length < gi.seats) {
+        gi.players.push(m.senderId); if (!gi.invitee) gi.invitee = m.senderId;
+        if (gi.players.length === gi.seats) { gi.accepted = true; acc.set(gi.g, m.timestamp); }
+      } else if (d.k === 'go' && gi.accepted === null && m.senderId === gi.inviter && gi.players.length >= (gameDef(gi.kind)?.min ?? 2)) { gi.accepted = true; acc.set(gi.g, m.timestamp); }
+      else if (d.k === 'dec' && !open && m.senderId !== gi.inviter && gi.accepted === null) gi.accepted = false;
+      else if (d.k === 'mv' && gi.accepted && idx >= 0 && d.m) {
+        let mm = mv.get(d.g);
+        if (!mm) { mm = new Map(); mv.set(d.g, mm); }
+        const slot = (d.n ?? 0) * 16 + idx; // a double tap sends the same slot twice: keep one
+        if (!mm.has(slot)) mm.set(slot, { m: `${idx}|${d.m}`, ts: m.timestamp });
+      }
+      continue;
+    }
     if (d.k === 'acc' && m.senderId !== gi.inviter && gi.accepted === null) { gi.accepted = true; if (open) gi.invitee = m.senderId; acc.set(gi.g, m.timestamp); }
     else if (d.k === 'dec' && !open && m.senderId !== gi.inviter && gi.accepted === null) gi.accepted = false;
     else if (d.k === 'mv' && gi.accepted && typeof d.n === 'number' && d.m) {
       let mm = mv.get(d.g);
       if (!mm) { mm = new Map(); mv.set(d.g, mm); }
-      if ((m.senderId === gi.inviter || m.senderId === gi.invitee) && (gi.kind === 'uno' || (m.senderId === gi.inviter) === (d.n % 2 === 0)) && !mm.has(d.n)) { mm.set(d.n, { m: gi.kind === 'uno' ? `${m.senderId === gi.inviter ? 0 : 1}|${d.m}` : d.m, ts: m.timestamp }); gi.drawBy = undefined; }
+      if ((m.senderId === gi.inviter || m.senderId === gi.invitee) && (m.senderId === gi.inviter) === (d.n % 2 === 0) && !mm.has(d.n)) { mm.set(d.n, { m: d.m, ts: m.timestamp }); gi.drawBy = undefined; }
     } else if (d.k === 'res' && gi.accepted && !gi.resignedBy && (m.senderId === gi.inviter || m.senderId === gi.invitee)) gi.resignedBy = m.senderId;
     else if (d.k === 'dr' && gi.accepted) gi.drawBy = m.senderId;
     else if (d.k === 'dd' && gi.drawBy && gi.drawBy !== m.senderId) gi.drawBy = undefined;
@@ -19890,7 +19918,7 @@ function collectGames(msgs: { senderId: string; text?: string | null; timestamp:
     gi.ready = bothAt > 0 || (mm?.has(0) ?? false); // games that already have moves (older ones) count as started
     gi.startTs = Math.max(gi.at, acc.get(gi.g) ?? 0, bothAt);
     gi.lastTs = gi.startTs;
-    if (gi.kind) { for (let n = 0; mm?.has(n); n++) { const e = mm.get(n)!; gi.moves.push(e.m); gi.lastTs = e.ts; } continue; }
+    if (gi.kind) { for (const e of mm?.values() ?? []) { gi.moves.push(e.m); gi.lastTs = e.ts; } continue; }
     let s = chessStart();
     for (let n = 0; mm?.has(n); n++) {
       const e = mm.get(n) as { m: string; ts: number };
@@ -19940,8 +19968,7 @@ function chessLost(b: CBoard, color: 'w' | 'b'): string[] {
   return out;
 }
 
-function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen, open = false }: { game: GameInfo; games: GameInfo[]; meId: string; other: User; onAccept: () => void; onDecline: () => void; onOpen: () => void; open?: boolean }) {
-  if (game.kind) return <C4Card game={game} meId={meId} onAccept={onAccept} onDecline={onDecline} onOpen={onOpen} />;
+function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen, onStart, nameOf, open = false }: { game: GameInfo; games: GameInfo[]; meId: string; other: User; onAccept: () => void; onDecline: () => void; onOpen: () => void; onStart: () => void; nameOf: (id: string) => string; open?: boolean }) {
   const [now, setNow] = useState(Date.now());
   const waiting = game.accepted === true && game.at > now && game.winner === null;
   useEffect(() => {
@@ -19949,6 +19976,7 @@ function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen,
     const h = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(h);
   }, [waiting]);
+  if (game.kind) return <KixInvite game={game} meId={meId} nameOf={nameOf} onAccept={onAccept} onDecline={open ? undefined : onDecline} onStart={onStart} onOpen={onOpen} />;
   const mine = game.inviter === meId;
   const sc = gameScore(games, meId);
   const done = game.winner !== null;
@@ -19976,340 +20004,36 @@ function GameInviteCard({ game, games, meId, other, onAccept, onDecline, onOpen,
   );
 }
 
-// Celebration shown over any game when you win.
-function GameFx({ win }: { win: boolean }) {
-  useEffect(() => { if (win) { chessSound('check'); try { navigator.vibrate?.([60, 40, 120]); } catch { /* not supported */ } } }, [win]);
-  if (!win) return null;
-  return (
-    <div className="pointer-events-none fixed inset-0 z-[170] overflow-hidden" aria-hidden>
-      <style>{'@keyframes kxFall{from{transform:translateY(-10vh) rotate(0)}to{transform:translateY(110vh) rotate(540deg);opacity:.2}}'}</style>
-      {Array.from({ length: 24 }, (_, i) => <span key={i} className="absolute top-0 text-2xl" style={{ left: `${(i * 41) % 100}%`, animation: `kxFall ${1.8 + (i % 5) * 0.35}s ${(i % 7) * 0.12}s ease-in both` }}>{['🎉', '✨', '⭐', '🎊'][i % 4]}</span>)}
-    </div>
-  );
-}
-const GAME_POP = '@keyframes kxPop{from{transform:scale(.3);opacity:0}70%{transform:scale(1.15)}to{transform:scale(1);opacity:1}}@keyframes kxDrop{from{transform:translateY(-220px)}70%{transform:translateY(6px)}to{transform:translateY(0)}}';
-
-// ============ XO ============
-const XO_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
-function XOGame({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
-  const board: number[] = Array(9).fill(-1);
-  let winner = -1, line: number[] = [], count = 0;
-  for (const mv of game.moves) {
-    const i = Number(mv);
-    if (winner >= 0 || board[i] !== -1) break;
-    board[i] = count % 2; count++;
-    const hit = XO_LINES.find(l => l.every(x => board[x] === board[i]));
-    if (hit) { winner = board[i]; line = hit; }
-  }
-  const me = meId === game.inviter ? 0 : 1;
-  const over = winner >= 0 || count === 9;
-  const myTurn = !over && count % 2 === me;
-  const [sent, setSent] = useState(-1);
-  return createPortal(
-    <div className="fixed inset-0 z-[160] bg-gradient-to-b from-indigo-950 to-gray-950 text-white flex flex-col items-center justify-center gap-6 p-4" dir="rtl">
-      <style>{GAME_POP}</style>
-      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
-      <p className="text-xl font-extrabold">{over ? (winner < 0 ? 'تعادل 🤝' : winner === me ? 'كسبت! 🎉' : `${name} كسب`) : myTurn ? 'دورك' : `دور ${name}`}</p>
-      <div className="grid grid-cols-3 gap-2.5 w-full max-w-xs" dir="ltr">
-        {board.map((v, i) => (
-          <button key={i} disabled={!myTurn || v !== -1 || sent === count} onClick={() => { setSent(count); chessSound('move'); onMove(String(i)); }} className={`aspect-square rounded-2xl text-5xl font-black ring-1 ring-white/15 active:scale-95 transition-transform ${line.includes(i) ? 'bg-emerald-500/40' : 'bg-white/10'} ${v === 0 ? 'text-fuchsia-400' : 'text-cyan-300'}`}>
-            {v === -1 ? '' : <span className="inline-block" style={{ animation: 'kxPop .25s ease both' }}>{v === 0 ? '✕' : '◯'}</span>}
-          </button>
-        ))}
-      </div>
-      <p className="text-sm text-gray-400">علامتك: {me === 0 ? '✕' : '◯'}</p>
-      <GameFx win={winner === me} />
-    </div>, document.body);
-}
-
-// ============ Dice luck: 5 rolls each, highest total wins ============
-function DiceGame({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
-  const me = meId === game.inviter ? 0 : 1;
-  const n = Math.min(10, game.moves.length);
-  const totals = [0, 0];
-  let last: number[] = [];
-  for (let i = 0; i < n; i++) { const d = bgDice(game.g, i).slice(0, 2); last = d; totals[i % 2] += d[0] + d[1]; }
-  const over = n === 10;
-  const myTurn = !over && n % 2 === me;
-  const [sent, setSent] = useState(-1);
-  return createPortal(
-    <div className="fixed inset-0 z-[160] bg-gradient-to-b from-emerald-950 to-gray-950 text-white flex flex-col items-center justify-center gap-6 p-4" dir="rtl">
-      <style>{GAME_POP}</style>
-      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
-      <p className="text-xl font-extrabold">{over ? (totals[0] === totals[1] ? 'تعادل 🤝' : totals[me] > totals[1 - me] ? 'حظك كسب! 🎉' : `${name} كسب`) : myTurn ? 'دورك، ارمي النرد' : `دور ${name}`}</p>
-      <div className="flex gap-8 text-center">
-        <div><p className="text-sm text-gray-400">أنت</p><b className="text-4xl tabular-nums">{totals[me]}</b></div>
-        <div><p className="text-sm text-gray-400">{name}</p><b className="text-4xl tabular-nums">{totals[1 - me]}</b></div>
-      </div>
-      <div key={n} className="flex gap-3 text-8xl leading-none" dir="ltr" style={{ animation: 'kxPop .35s ease both' }}>{last.length ? last.map((d, i) => <span key={i}>{'⚀⚁⚂⚃⚄⚅'[d - 1]}</span>) : '🎲🎲'}</div>
-      <p className="text-sm text-gray-400">الرمية {Math.min(10, n + 1)} من 10</p>
-      {myTurn && <button disabled={sent === n} onClick={() => { setSent(n); chessSound('move'); onMove('r'); }} className="px-8 py-3 rounded-full bg-emerald-500 font-extrabold active:scale-95 disabled:opacity-40">ارمي 🎲</button>}
-      <GameFx win={over && totals[me] > totals[1 - me]} />
-    </div>, document.body);
-}
-
-// ============ Connect Four ============
-// Moves are column numbers; the inviter plays first (even moves).
-function c4State(moves: string[]) {
-  const cols: number[][] = Array.from({ length: 7 }, () => []);
-  let winner = -1, line: string[] = [], count = 0;
-  for (const mv of moves) {
-    const c = Number(mv), col = cols[c];
-    if (winner >= 0 || !col || col.length >= 6) break;
-    const p = count % 2, r = col.length; col.push(p); count++;
-    for (const [dc, dr] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
-      const run = [`${c},${r}`];
-      for (const d of [1, -1]) for (let k = 1; cols[c + dc * k * d]?.[r + dr * k * d] === p; k++) run.push(`${c + dc * k * d},${r + dr * k * d}`);
-      if (run.length >= 4) { winner = p; line = run; }
-    }
-  }
-  return { cols, winner, line, count };
-}
-function C4Card({ game, meId, onAccept, onDecline, onOpen }: { game: GameInfo; meId: string; onAccept: () => void; onDecline: () => void; onOpen: () => void }) {
-  const waiting = game.accepted === null;
-  return (
-    <div className="w-60 rounded-2xl p-3 bg-gradient-to-br from-violet-600/30 to-cyan-500/20 border border-violet-400/40 text-white text-center">
-      <p className="font-extrabold mb-2">{({ bg: '🎲 طاولة', basra: '🃏 بصرة', uno: '🟥 أونو', xo: '❌⭕ إكس أو', dice: '🍀 حظ النرد' } as Record<string, string>)[game.kind ?? ''] ?? '🔴 Connect Four 🔵'}</p>
-      {waiting && game.inviter !== meId ? (
-        <div className="flex gap-2"><button onClick={onAccept} className="flex-1 py-2 rounded-xl bg-violet-600 font-bold">قبول</button><button onClick={onDecline} className="flex-1 py-2 rounded-xl bg-white/10">رفض</button></div>
-      ) : game.accepted ? <button onClick={onOpen} className="w-full py-2 rounded-xl bg-violet-600 font-bold">افتح اللعبة</button>
-        : <p className="text-sm text-gray-300">{waiting ? 'مستني الرد...' : 'اترفض التحدي'}</p>}
-    </div>
-  );
-}
-function Connect4({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
-  const { cols, winner, line, count } = c4State(game.moves);
-  const me = meId === game.inviter ? 0 : 1;
-  const over = winner >= 0 || count === 42;
-  const myTurn = !over && count % 2 === me;
-  const color = ['bg-violet-500', 'bg-cyan-400'];
-  const [sent, setSent] = useState(-1);
-  return createPortal(
-    <div className="fixed inset-0 z-[160] bg-gray-950 text-white flex flex-col items-center justify-center gap-5 p-4" dir="ltr">
-      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
-      <p className="text-lg font-extrabold" dir="rtl">{over ? (winner < 0 ? 'تعادل' : winner === me ? 'كسبت! 🎉' : `${name} كسب`) : myTurn ? 'دورك' : `دور ${name}`}</p>
-      <div className="grid grid-cols-7 gap-1.5 p-2.5 rounded-2xl bg-gray-800 w-full max-w-md">
-        {cols.map((col, c) => (
-          <button key={c} disabled={!myTurn || col.length >= 6 || sent === count} onClick={() => { setSent(count); onMove(String(c)); }} className="flex flex-col-reverse gap-1.5">
-            {[0, 1, 2, 3, 4, 5].map(r => <span key={r} className={`aspect-square w-full rounded-full ${col[r] === undefined ? 'bg-gray-950' : color[col[r]]} ${line.includes(`${c},${r}`) ? 'ring-4 ring-white animate-pulse' : ''}`} style={col[r] !== undefined ? { animation: 'kxDrop .35s ease-in both' } : undefined} />)}
-          </button>
-        ))}
-      </div>
-      <p className="flex items-center gap-2 text-sm text-gray-400" dir="rtl"><span className={`w-4 h-4 rounded-full ${color[me]}`} /> لونك</p>
-      <style>{GAME_POP}</style>
-      <GameFx win={winner === me} />
-    </div>, document.body);
-}
-
-// ============ Backgammon ============
-// Positions are relative to each player: 0..23 on the board, -1 = bar, 24 = borne off.
-type BgPos = number[][];
-const bgStart = (): BgPos => [0, 1].map(() => [0, 0, 11, 11, 11, 11, 11, 16, 16, 16, 18, 18, 18, 18, 18]);
-// Both phones derive the same dice from the game id and turn number.
-function bgDice(g: string, n: number): number[] {
-  let h = 2166136261;
-  for (const ch of `${g}:${n}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13; h >>>= 0;
-  const a = h % 6 + 1, b = (h >>> 8) % 6 + 1;
-  return a === b ? [a, a, a, a] : [a, b];
-}
-function bgTarget(pos: BgPos, p: number, from: number, d: number): number | null {
-  const mine = pos[p], opp = pos[1 - p];
-  if (!mine.includes(from) || from === 24 || (mine.includes(-1) && from !== -1)) return null;
-  const to = from + d;
-  if (to <= 23) return opp.filter(x => x === 23 - to).length < 2 ? to : null;
-  if (mine.some(x => x < 18)) return null;
-  return to === 24 || from === Math.min(...mine) ? 24 : null;
-}
-function bgApply(pos: BgPos, p: number, from: number, to: number): BgPos {
-  const next = [pos[0].slice(), pos[1].slice()];
-  next[p][next[p].indexOf(from)] = to;
-  if (to < 24) { const i = next[1 - p].indexOf(23 - to); if (i >= 0) next[1 - p][i] = -1; }
-  return next;
-}
-// Moves that keep the number of usable dice as high as the rules require.
-function bgLegal(pos: BgPos, p: number, dice: number[]): { from: number; to: number; d: number; depth: number }[] {
-  const all: { from: number; to: number; d: number; depth: number }[] = [];
-  for (const d of new Set(dice)) for (const from of new Set(pos[p])) {
-    const to = bgTarget(pos, p, from, d);
-    if (to === null) continue;
-    const rest = dice.slice(); rest.splice(rest.indexOf(d), 1);
-    all.push({ from, to, d, depth: 1 + (bgLegal(bgApply(pos, p, from, to), p, rest)[0]?.depth ?? 0) });
-  }
-  const best = Math.max(0, ...all.map(m => m.depth));
-  let out = all.filter(m => m.depth === best);
-  if (best === 1 && dice.length === 2) { const big = Math.max(...out.map(m => m.d)); out = out.filter(m => m.d === big); }
-  return out;
-}
-function Backgammon({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
-  const me = meId === game.inviter ? 0 : 1, n = game.moves.length, turn = n % 2;
-  let base = bgStart();
-  game.moves.forEach((mv, i) => { if (mv !== '-') for (const step of mv.split(',')) { const [f, t] = step.split('>').map(Number); base = bgApply(base, i % 2, f, t); } });
-  const [draft, setDraft] = useState<{ n: number; steps: { from: number; to: number; d: number }[] }>({ n, steps: [] });
-  const [sel, setSel] = useState<number | null>(null);
-  const [sent, setSent] = useState(-1);
-  const steps = draft.n === n ? draft.steps : [];
-  let pos = base; const dice = bgDice(game.g, n);
-  for (const st of steps) { pos = bgApply(pos, turn, st.from, st.to); dice.splice(dice.indexOf(st.d), 1); }
-  const winner = [0, 1].find(p => pos[p].every(x => x === 24));
-  const myTurn = winner === undefined && turn === me && sent !== n;
-  const legal = myTurn ? bgLegal(pos, me, dice) : [];
-  const targets = legal.filter(m => m.from === sel);
-  const tap = (x: number) => {
-    const hit = targets.find(m => m.to === x);
-    if (hit) { setDraft({ n, steps: [...steps, hit] }); setSel(null); }
-    else setSel(legal.some(m => m.from === x) ? x : null);
-  };
-  const count = (p: number, x: number) => pos[p].filter(v => v === x).length;
-  const chip = ['bg-violet-500', 'bg-cyan-400'];
-  const point = (x: number, top: boolean) => {
-    const a = count(me, x), b = count(1 - me, 23 - x), c = a || b;
-    return (
-      <button key={x} onClick={() => tap(x)} className={`flex items-center gap-px h-36 rounded-md ${top ? 'flex-col' : 'flex-col-reverse'} ${targets.some(m => m.to === x) ? 'bg-emerald-500/50' : sel === x ? 'bg-white/30' : x % 2 ? 'bg-white/10' : 'bg-white/5'}`}>
-        {Array.from({ length: Math.min(c, 5) }, (_, i) => <span key={i} className={`w-[80%] aspect-square rounded-full ${chip[a ? me : 1 - me]}`} />)}
-        {c > 5 && <span className="text-[10px] font-bold">{c}</span>}
-      </button>
-    );
-  };
-  const done = myTurn && legal.length === 0;
-  return createPortal(
-    <div className="fixed inset-0 z-[160] bg-gray-950 text-white flex flex-col items-center justify-center gap-3 p-2" dir="ltr">
-      <button onClick={onClose} className="absolute top-4 right-4 px-4 py-2 rounded-full bg-white/10">إغلاق</button>
-      <p className="text-lg font-extrabold" dir="rtl">{winner !== undefined ? (winner === me ? 'كسبت! 🎉' : `${name} كسب`) : turn === me ? 'دورك' : `دور ${name}`}</p>
-      <div className="w-full max-w-lg rounded-2xl bg-gray-800 p-1.5 space-y-3">
-        <div className="grid grid-cols-12 gap-0.5">{Array.from({ length: 12 }, (_, i) => point(12 + i, true))}</div>
-        <div className="grid grid-cols-12 gap-0.5">{Array.from({ length: 12 }, (_, i) => point(11 - i, false))}</div>
-      </div>
-      <style>{GAME_POP}</style>
-      <GameFx win={winner === me} />
-      <p key={n} className="text-5xl" style={{ animation: 'kxPop .35s ease both' }} dir="ltr">{dice.map(d => '⚀⚁⚂⚃⚄⚅'[d - 1]).join(' ')}</p>
-      <div className="flex flex-wrap justify-center gap-2 text-sm font-bold" dir="rtl">
-        <button onClick={() => tap(-1)} className={`px-4 py-2 rounded-full ${sel === -1 ? 'bg-white/30' : 'bg-white/10'}`}>البار ({count(me, -1)})</button>
-        <button onClick={() => tap(24)} className={`px-4 py-2 rounded-full ${targets.some(m => m.to === 24) ? 'bg-emerald-500' : 'bg-white/10'}`}>خروج ({count(me, 24)})</button>
-        {steps.length > 0 && sent !== n && <button onClick={() => { setDraft({ n, steps: [] }); setSel(null); }} className="px-4 py-2 rounded-full bg-white/10">تراجع</button>}
-        {(done || (winner === me && turn === me && sent !== n && steps.length > 0)) && <button onClick={() => { setSent(n); onMove(steps.map(x => `${x.from}>${x.to}`).join(',') || '-'); }} className="px-5 py-2 rounded-full bg-violet-600">{steps.length ? 'تأكيد' : 'مفيش نقلة، عدّي'}</button>}
-      </div>
-      <p className="flex items-center gap-2 text-sm text-gray-400" dir="rtl"><span className={`w-4 h-4 rounded-full ${chip[me]}`} /> لونك</p>
-    </div>, document.body);
-}
-
-// ============ Card games: Basra and Uno ============
-// Both phones shuffle the same deck from the game id and replay the moves.
-function seededDeck(seed: string, cards: string[]): string[] {
-  let h = 2166136261;
-  for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  const d = cards.slice();
-  for (let i = d.length - 1; i > 0; i--) {
-    h = Math.imul(h ^ (h >>> 15), 2246822519) + 0x6d2b79f5 | 0;
-    const j = (h >>> 0) % (i + 1); [d[i], d[j]] = [d[j], d[i]];
-  }
-  return d;
-}
-function unoState(g: string, moves: string[]) {
-  const cards = [...'rygb'].flatMap(c => ['0', ...[...'123456789SRD'].flatMap(v => [v, v])].map(v => c + v)).concat(Array(4).fill('wW'), Array(4).fill('wF'));
-  let pile = seededDeck(g, cards), turn = 0, winner = -1;
-  const hands = [pile.splice(0, 7), pile.splice(0, 7)];
-  const first = pile.findIndex(c => /^[rygb][0-9]/.test(c));
-  const used = pile.splice(first, 1);
-  let color = used[0][0];
-  const draw = (p: number, n: number) => { for (let i = 0; i < n; i++) { if (!pile.length) pile = used.splice(0, used.length - 1); const c = pile.shift(); if (c) hands[p].push(c); } };
-  for (const mv of moves) {
-    const [p, idx, pick] = mv.split('|');
-    if (winner >= 0 || Number(p) !== turn) continue;
-    if (idx === 'd') { draw(turn, 1); turn = 1 - turn; continue; }
-    const c = hands[turn][Number(idx)];
-    if (!c || !(c[0] === 'w' || c[0] === color || c[1] === used[used.length - 1][1])) continue;
-    hands[turn].splice(Number(idx), 1); used.push(c); color = c[0] === 'w' ? pick : c[0];
-    if (!hands[turn].length) { winner = turn; break; }
-    if (c[1] === 'D') draw(1 - turn, 2);
-    if (c[1] === 'F') draw(1 - turn, 4);
-    if (!'SRDF'.includes(c[1])) turn = 1 - turn;
-  }
-  return { hands, turn, winner, table: [used[used.length - 1]], color, info: '' };
-}
-const BASRA_RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
-function basraState(g: string, moves: string[]) {
-  const pile = seededDeck(g, [...'♠♥♦♣'].flatMap(u => BASRA_RANKS.map(v => v + u)));
-  let table = pile.splice(0, 4), turn = 0, last = 0;
-  const hands = [pile.splice(0, 4), pile.splice(0, 4)], won: string[][] = [[], []], basra = [0, 0];
-  const val = (c: string) => BASRA_RANKS.indexOf(c.slice(0, -1)) + 1;
-  for (const mv of moves) {
-    const c = hands[turn][Number(mv)];
-    if (!c) continue;
-    hands[turn].splice(Number(mv), 1);
-    const v = val(c), sweep = v === 11 || c === '7♦';
-    let take = sweep ? table.slice() : table.filter(x => val(x) === v);
-    if (!sweep && v <= 10) {
-      let rest = table.filter(x => !take.includes(x) && val(x) <= 10);
-      for (;;) {
-        let best: string[] = [];
-        for (let m = 1; m < 1 << rest.length; m++) { const set = rest.filter((_, i) => m & 1 << i); if (set.length > best.length && set.reduce((a, x) => a + val(x), 0) === v) best = set; }
-        if (!best.length) break;
-        take = take.concat(best); rest = rest.filter(x => !best.includes(x));
-      }
-    }
-    if (take.length) {
-      if (!sweep && take.length === table.length) basra[turn]++;
-      won[turn].push(c, ...take); table = table.filter(x => !take.includes(x)); last = turn;
-    } else table.push(c);
-    turn = 1 - turn;
-    if (!hands[0].length && !hands[1].length && pile.length) { hands[0] = pile.splice(0, 4); hands[1] = pile.splice(0, 4); }
-  }
-  const over = !pile.length && !hands[0].length && !hands[1].length;
-  if (over) won[last].push(...table.splice(0));
-  const score = [0, 1].map(p => basra[p] * 10 + (won[p].length > 26 ? 30 : 0) + won[p].reduce((a, c) => a + (c[0] === 'J' || c[0] === 'A' ? 1 : c === '2♣' ? 2 : c === '10♦' ? 3 : 0), 0));
-  const winner = !over ? -1 : score[0] === score[1] ? 2 : score[0] > score[1] ? 0 : 1;
-  return { hands, turn, winner, table, color: '', info: `النقط: ${score[0]} - ${score[1]}` };
-}
-const UNO_BG: Record<string, string> = { r: 'bg-red-600', y: 'bg-yellow-500', g: 'bg-green-600', b: 'bg-blue-600', w: 'bg-gray-700' };
-const UNO_LABEL: Record<string, string> = { S: '⊘', R: '⇄', D: '+2', W: '★', F: '+4' };
-function CardGame({ game, meId, name, onMove, onClose }: { game: GameInfo; meId: string; name: string; onMove: (m: string) => void; onClose: () => void }) {
-  const uno = game.kind === 'uno';
-  const st = uno ? unoState(game.g, game.moves) : basraState(game.g, game.moves);
-  const me = meId === game.inviter ? 0 : 1;
-  const [sent, setSent] = useState(-1);
-  const [wild, setWild] = useState<number | null>(null);
-  const myTurn = st.winner < 0 && st.turn === me && sent !== game.moves.length;
-  const play = (m: string) => { setSent(game.moves.length); setWild(null); onMove(m); };
-  const face = (c: string, onClick?: () => void, key?: number) => (
-    <button key={key} disabled={!onClick} onClick={onClick} style={{ animation: 'kxPop .25s ease both' }} className={`shadow-lg shadow-black/40 active:-translate-y-2 transition-transform w-14 h-20 shrink-0 rounded-lg text-xl font-extrabold border border-white/30 ${uno ? `${UNO_BG[c[0]]} text-white` : `bg-white ${/[♥♦]/.test(c) ? 'text-red-600' : 'text-gray-900'}`}`}>
-      {uno ? UNO_LABEL[c[1]] ?? c[1] : c}
-    </button>
-  );
-  return createPortal(
-    <div className="fixed inset-0 z-[160] bg-gray-950 text-white flex flex-col items-center justify-between gap-3 p-3" dir="rtl">
-      <button onClick={onClose} className="self-end px-4 py-2 rounded-full bg-white/10">إغلاق</button>
-      <style>{GAME_POP}</style>
-      <GameFx win={st.winner === me} />
-      <p className="text-sm text-gray-400">{name}: {st.hands[1 - me].length} ورق {st.info && `· ${st.info}`}</p>
-      <div className="flex flex-wrap justify-center items-center gap-2" dir="ltr">
-        {st.table.map((c, i) => face(c, undefined, i))}
-        {uno && <span className={`w-6 h-6 rounded-full ${UNO_BG[st.color]}`} />}
-      </div>
-      <p className="text-lg font-extrabold">{st.winner >= 0 ? (st.winner === 2 ? 'تعادل' : st.winner === me ? 'كسبت! 🎉' : `${name} كسب`) : myTurn ? 'دورك' : `دور ${name}`}</p>
-      {wild !== null && <div className="flex gap-3">{[...'rygb'].map(c => <button key={c} onClick={() => play(`${wild}|${c}`)} className={`w-12 h-12 rounded-full ${UNO_BG[c]}`} aria-label={c} />)}</div>}
-      {uno && myTurn && <button onClick={() => play('d')} className="px-5 py-2 rounded-full bg-violet-600 font-bold">اسحب ورقة</button>}
-      <div className="flex gap-2 max-w-full overflow-x-auto pb-3" dir="ltr">
-        {st.hands[me].map((c, i) => face(c, myTurn && (!uno || c[0] === 'w' || c[0] === st.color || c[1] === st.table[0][1]) ? () => (uno && c[0] === 'w' ? setWild(i) : play(String(i))) : undefined, i))}
-      </div>
-    </div>, document.body);
-}
-
-function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose: () => void; onInvite: (at: number, tc: number, m?: string) => void }) {
+function GameStore({ mode, onClose, onInvite, members = 2 }: { mode: 'dock' | 'side'; onClose: () => void; onInvite: (at: number, tc: number, m?: string, seats?: number) => void; members?: number }) {
   const [step, setStep] = useState<'list' | 'time'>('list');
+  const [seatsFor, setSeatsFor] = useState<string | null>(null);
+  const [cardsOpen, setCardsOpen] = useState(false);
   const [pick, setPick] = useState<'now' | '15' | '60' | 'custom'>('now');
   const [custom, setCustom] = useState('');
   const [tc, setTc] = useState(10);
   const at = pick === 'now' ? Date.now() : pick === 'custom' ? (custom ? new Date(custom).getTime() : 0) : Date.now() + Number(pick) * 60000;
   const chip = (on: boolean) => `px-3.5 py-2 rounded-full text-sm font-semibold ${on ? 'bg-white text-black' : 'bg-white/10 text-white'}`;
-  const more: { k: string; e: string; n: string; d: string; g: string }[] = [
-    { k: 'xo', e: '❌⭕', n: 'إكس أو', d: 'جولة سريعة', g: 'from-sky-600 to-indigo-600' },
-    { k: 'dice', e: '🍀', n: 'حظ النرد', d: '5 رميات لكل لاعب', g: 'from-emerald-600 to-teal-600' },
-    { k: 'c4', e: '🔴', n: 'Connect Four', d: 'وصّل 4 ورا بعض', g: 'from-violet-600 to-blue-600' },
-    { k: 'bg', e: '🎲', n: 'طاولة', d: 'الكلاسيكية', g: 'from-amber-600 to-orange-600' },
-    { k: 'basra', e: '🃏', n: 'كوتشينة: بصرة', d: 'لمّ الورق', g: 'from-rose-600 to-pink-600' },
-    { k: 'uno', e: '🟥', n: 'أونو', d: 'خلّص ورقك الأول', g: 'from-red-600 to-yellow-600' },
-  ];
+  const choose = (k: string) => {
+    const def = gameDef(k)!;
+    if (Math.min(def.max, members) > def.min) setSeatsFor(k); else onInvite(Date.now(), 0, k, def.min);
+  };
+  const tile = (g: (typeof KIX_GAMES)[number], i: number) => (
+    <div key={g.k}>
+      <motion.button initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.04 * i, duration: 0.2 }} whileTap={{ scale: 0.97 }} onClick={() => choose(g.k)} className={`w-full flex items-center gap-3 rounded-2xl bg-gradient-to-r ${g.g} p-3 text-start shadow-lg ring-1 ring-white/10`}>
+        <span className="w-12 h-12 shrink-0 rounded-xl bg-black/25 flex items-center justify-center text-3xl drop-shadow">{g.e}</span>
+        <span className="min-w-0 flex-1"><span className="block text-white font-extrabold">{g.n}</span><span className="block text-xs text-white/80">{g.d}{g.max > 2 ? ` · لحد ${g.max} لاعبين` : ''}</span></span>
+        <span className="px-3.5 py-1.5 rounded-full bg-white text-black text-xs font-extrabold">العب</span>
+      </motion.button>
+      {seatsFor === g.k && (
+        <div className="mt-1.5 rounded-2xl bg-white/5 p-3">
+          <p className="text-xs text-gray-300 mb-2">كام لاعب؟</p>
+          <div className="flex flex-wrap gap-2">
+            {Array.from({ length: Math.min(g.max, members) - g.min + 1 }, (_, j) => g.min + j).map(n => <button key={n} onClick={() => onInvite(Date.now(), 0, g.k, n)} className="w-10 h-10 rounded-full bg-white text-black font-extrabold active:scale-95">{n}</button>)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
   const body = (
     <div className="h-full flex flex-col" dir="rtl">
       <div className="flex items-center justify-between px-4 pt-3 pb-2 shrink-0">
@@ -20331,13 +20055,13 @@ function GameStore({ mode, onClose, onInvite }: { mode: 'dock' | 'side'; onClose
               <span className="relative inline-flex mt-3 px-5 py-1.5 rounded-full bg-white text-black text-sm font-extrabold">العب</span>
             </motion.button>
             <div className="flex flex-col gap-2.5">
-              {more.map((g, i) => (
-                <motion.button key={g.k} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 + i * 0.05, duration: 0.22 }} whileTap={{ scale: 0.97 }} onClick={() => onInvite(Date.now(), 0, g.k)} className={`flex items-center gap-3 rounded-2xl bg-gradient-to-r ${g.g} p-3 text-start shadow-lg`}>
-                  <span className="w-12 h-12 shrink-0 rounded-xl bg-black/20 flex items-center justify-center text-2xl">{g.e}</span>
-                  <span className="min-w-0 flex-1"><span className="block text-white font-extrabold">{g.n}</span><span className="block text-xs text-white/80">{g.d}</span></span>
-                  <span className="px-3.5 py-1.5 rounded-full bg-white text-black text-xs font-extrabold">العب</span>
-                </motion.button>
-              ))}
+              {KIX_GAMES.filter(g => !g.cards).map(tile)}
+              <button onClick={() => setCardsOpen(v => !v)} className="w-full flex items-center gap-3 rounded-2xl bg-gradient-to-r from-emerald-800 to-green-950 p-3 text-start shadow-lg ring-1 ring-amber-300/40 active:scale-[0.98]">
+                <span className="w-12 h-12 shrink-0 rounded-xl bg-black/25 flex items-center justify-center text-3xl">🃏</span>
+                <span className="min-w-0 flex-1"><span className="block text-white font-extrabold">كوتشينة</span><span className="block text-xs text-white/80">اختار نوع اللعبة</span></span>
+                <span className="text-white text-xl">{cardsOpen ? '▴' : '▾'}</span>
+              </button>
+              {cardsOpen && <div className="flex flex-col gap-2 ps-4">{KIX_GAMES.filter(g => g.cards).map(tile)}</div>}
             </div>
           </div>
         ) : (
@@ -20414,11 +20138,6 @@ function chessSound(kind: 'move' | 'capture' | 'check') {
 }
 
 function ChessGame({ game, games, meId, me, other, onMove, onResign, onDraw, onTimeout, onJoin, onNew, onClose, chat, onChat }: { chat: Message[]; onChat: (t: string) => void; game: GameInfo; games: GameInfo[]; meId: string; me: User; other: User; onMove: (mv: string) => void; onResign: () => void; onDraw: (k: 'dr' | 'da' | 'dd') => void; onTimeout: () => void; onJoin: () => void; onNew: () => void; onClose: () => void }) {
-  if (game.kind === 'bg') return <Backgammon game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
-  if (game.kind === 'uno' || game.kind === 'basra') return <CardGame game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
-  if (game.kind === 'xo') return <XOGame game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
-  if (game.kind === 'dice') return <DiceGame game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
-  if (game.kind === 'c4') return <Connect4 game={game} meId={meId} name={other.displayName} onMove={onMove} onClose={onClose} />;
   const myColor: 'w' | 'b' = game.inviter === meId ? 'w' : 'b';
   const oppColor: 'w' | 'b' = myColor === 'w' ? 'b' : 'w';
   const [sel, setSel] = useState<number | null>(null);
@@ -20664,10 +20383,28 @@ function useDraftText() {
   const set = useCallback((n: string) => { store.current = n; sub.current(n); setHas(!!n.trim()); }, []);
   return [store, set, sub] as const;
 }
+// Message box that grows up to 5 lines: every word stays visible, so tapping or dragging places the caret anywhere.
+const ChatBox = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) => {
+  const el = useRef<HTMLTextAreaElement | null>(null);
+  const value = String(props.value ?? '');
+  const onlyEmoji = value.length > 0 && value.length <= 24 && /^(\p{Extended_Pictographic}|\p{Emoji_Component}|\u200d|\ufe0f|\s)+$/u.test(value) && !/^[\d#*\s]+$/.test(value);
+  useLayoutEffect(() => {
+    const t = el.current; if (!t) return;
+    t.style.height = 'auto';
+    t.style.height = Math.min(128, Math.max(40, t.scrollHeight)) + 'px';
+  }, [value, onlyEmoji]);
+  return (
+    <textarea {...(props as unknown as React.TextareaHTMLAttributes<HTMLTextAreaElement>)} rows={1} dir="auto" data-noswipe data-big={onlyEmoji ? '' : undefined}
+      ref={t => { el.current = t; const r = ref as React.MutableRefObject<unknown> | null; if (r) r.current = t; }}
+      onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) e.preventDefault(); props.onKeyDown?.(e as unknown as React.KeyboardEvent<HTMLInputElement>); }}
+      className={`${(className ?? '').replace('h-10', '').replace('rounded-full', 'rounded-3xl')} resize-none py-2 leading-6 overflow-y-auto`}
+      style={{ touchAction: 'pan-y', ...(onlyEmoji ? { fontSize: 30, lineHeight: '38px' } : {}) }} />
+  );
+});
 const DraftInput = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement> & { store: React.MutableRefObject<string>; sub: React.MutableRefObject<(v: string) => void> }>(({ store, sub, ...props }, ref) => {
   const [value, setValue] = useState(store.current);
   useLayoutEffect(() => { sub.current = setValue; setValue(store.current); }, [store, sub]);
-  return <input {...props} ref={ref} value={value} />;
+  return <ChatBox {...props} ref={ref} value={value} />;
 });
 // WhatsApp-style square crop: drag to move, slider to zoom. Resolves null on cancel.
 function cropSquare(src: string): Promise<string | null> {
@@ -20797,6 +20534,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
   const [openGid, setOpenGid] = useState<string | null>(null);
   const games = useMemo(() => collectGames(messages, currentUser.id, chatUser.id), [messages, currentUser.id, chatUser.id]);
   const openGame = games.find(x => x.g === openGid) ?? null;
+  useBackLayer(openGid !== null, () => setOpenGid(null), 40);
   const sendGame = (d: GameMsg) => {
     const text = gameText(d); const id = crypto.randomUUID();
     void typingChannel.current?.send({ type: 'broadcast', event: 'game', payload: { id, text, from: currentUser.id } }); // reaches the opponent at once; the database copy follows
@@ -21285,7 +21023,8 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
               : <div className="text-xs text-gray-500">@{chatUser.username}</div>}
           </div>
         </button>
-        {openGame && <ChessGame key={openGame.g} game={openGame} games={games} meId={currentUser.id} me={currentUser} other={chatUser} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={messages.filter(m => m.text && !parseGame(m.text) && !parseVote(m.text) && !parsePoll(m.text) && m.timestamp >= openGame.ts).slice(-4)} onChat={t => void send({ text: t })} />}
+        {openGame?.kind && <KixGame key={openGame.g} game={openGame} meId={currentUser.id} nameOf={id => (id === currentUser.id ? currentUser.displayName : chatUser.displayName)} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onClose={() => setOpenGid(null)} />}
+        {openGame && !openGame.kind && <ChessGame key={openGame.g} game={openGame} games={games} meId={currentUser.id} me={currentUser} other={chatUser} onMove={mv => sendGame({ k: 'mv', g: openGame.g, n: openGame.moves.length, m: mv })} onResign={() => sendGame({ k: 'res', g: openGame.g })} onDraw={k => sendGame({ k, g: openGame.g })} onTimeout={() => sendGame({ k: 'to', g: openGame.g })} onJoin={() => sendGame({ k: 'jn', g: openGame.g })} onNew={() => { sendGame({ k: 'inv', g: crypto.randomUUID(), at: Date.now(), tc: openGame.tc }); setOpenGid(null); }} onClose={() => setOpenGid(null)} chat={messages.filter(m => m.text && !parseGame(m.text) && !parseVote(m.text) && !parsePoll(m.text) && m.timestamp >= openGame.ts).slice(-4)} onChat={t => void send({ text: t })} />}
         <div className="relative flex items-center shrink-0">
           <div className="relative">
             <button onClick={() => { setShowCallMenu(v => !v); setShowBgPicker(false); }} className="p-2 hover:bg-gray-800 rounded-full transition-colors text-white shrink-0" aria-label="مكالمة" title="مكالمة"><CallIcon size={20} color="#fff" /></button>
@@ -21458,7 +21197,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
                       <Download size={16} className="shrink-0" />
                     </button>
                   )}
-                  {msg.text && (parseGame(msg.text)?.k === 'inv' ? (() => { const gi = games.find(x => x.g === parseGame(msg.text)?.g); return gi ? <GameInviteCard game={gi} games={games} meId={currentUser.id} other={chatUser} onAccept={() => sendGame({ k: 'acc', g: gi.g })} onDecline={() => sendGame({ k: 'dec', g: gi.g })} onOpen={() => setOpenGid(gi.g)} /> : null; })() : parseLocMsg(msg.text) ? <ChatLocation loc={parseLocMsg(msg.text)!} /> : parsePoll(msg.text) ? <ChatPoll id={msg.id} text={msg.text} all={messages} meId={currentUser.id} onVote={i => void send({ text: VOTE_TAG + JSON.stringify({ p: msg.id, i }) })} /> : <p className="text-sm leading-relaxed whitespace-pre-wrap break-words" dir="auto" style={emojiOnlyStyle(msg.text)}><Linkified text={msg.text} /></p>)}
+                  {msg.text && (parseGame(msg.text)?.k === 'inv' ? (() => { const gi = games.find(x => x.g === parseGame(msg.text)?.g); return gi ? <GameInviteCard game={gi} games={games} meId={currentUser.id} other={chatUser} onAccept={() => sendGame({ k: 'acc', g: gi.g })} onDecline={() => sendGame({ k: 'dec', g: gi.g })} onOpen={() => setOpenGid(gi.g)} onStart={() => sendGame({ k: 'go', g: gi.g })} nameOf={id => (id === currentUser.id ? currentUser.displayName : chatUser.displayName)} /> : null; })() : parseLocMsg(msg.text) ? <ChatLocation loc={parseLocMsg(msg.text)!} /> : parsePoll(msg.text) ? <ChatPoll id={msg.id} text={msg.text} all={messages} meId={currentUser.id} onVote={i => void send({ text: VOTE_TAG + JSON.stringify({ p: msg.id, i }) })} /> : <p className="text-sm leading-relaxed whitespace-pre-wrap break-words" dir="auto" style={emojiOnlyStyle(msg.text)}><Linkified text={msg.text} /></p>)}
                   {msg.sharedPostId && (
                     <button
                       onClick={e => { e.stopPropagation(); openPost(msg.sharedPostId!, msg.sharedCommentId); }}
@@ -21668,7 +21407,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
             )}
           </div>
           <AnimatePresence initial={false}>{toolsOpen && <ChatPlusPanel onClose={() => setToolsOpen(false)} onPickFiles={acc => { if (fileRef.current) { fileRef.current.accept = acc; fileRef.current.click(); } setToolsOpen(false); }} onPoll={() => { setPollOpen(true); setToolsOpen(false); }} onLocation={() => { setLocSheet(true); setToolsOpen(false); }} onAi={() => { setAiOpen(true); setToolsOpen(false); }} onGames={() => { inputRef.current?.blur(); setEmojiOpen(false); setShowGames(true); setToolsOpen(false); }} />}</AnimatePresence>
-          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
+          <AnimatePresence initial={false}>{showGames && <GameStore key="dock" mode="dock" onClose={() => setShowGames(false)} onInvite={(at, tc, m, seats) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m, s: seats }); setShowGames(false); }} />}</AnimatePresence>
           {locSheet && <LocationShareSheet onClose={() => setLocSheet(false)} onSend={l => { setLocSheet(false); void send({ text: locMsgText(l) }); }} />}
           {emojiOpen && <EmojiPicker key={stickerStart ? 's' : 'e'} docked gridH={emojiGridH()} onPick={insertEmoji} onClose={() => setEmojiOpen(false)} startOnStickers={stickerStart} onSticker={st => { void send({ file: st.blob, mediaType: st.kind, fileName: `${st.gif ? 'kix-gif' : 'kan-sticker'}.${stkExt(st.blob, st.kind)}` }); }} />}
         </div>
@@ -21685,7 +21424,7 @@ function ChatView({ currentUser, chatUser, conversation, setConversations, onBac
         />
       )}
     </div>
-    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc, m) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m }); setShowGames(false); }} />}</AnimatePresence>
+    <AnimatePresence initial={false}>{showGames && <GameStore key="side" mode="side" onClose={() => setShowGames(false)} onInvite={(at, tc, m, seats) => { sendGame({ k: 'inv', g: crypto.randomUUID(), at, tc, m, s: seats }); setShowGames(false); }} />}</AnimatePresence>
     </div>
   );
 }
